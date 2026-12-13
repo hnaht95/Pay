@@ -41,7 +41,7 @@ enum BankNotice {
     static func isTransaction(_ fold: String) -> Bool {
         func has(_ p: String) -> Bool { fold.range(of: p, options: .regularExpression) != nil }
         if has(#"\botp\b|ma xac thuc|ma xac nhan|that bai|khong thanh cong|bi tu choi|dang xu ly|cho xu ly"#) { return false }
-        if has(#"\bso du\b|\bsd\s*[:=]?\s*\d|\bbalance\b"#) { return true }
+        if has(#"\bso du\b|\bsdc?\s*[:=]?\s*\d|\bbalance\b"#) { return true }
         let promo = #"khuyen mai|uu dai|voucher|coupon|ma giam|giam gia|giam ngay|hoan tien|hoan toi|qua tang|\btang\s+(?:ngay|ban|\d)|nhan ngay|chi tu|lai suat|khoan vay|vay\b|mo the|mo tai khoan|dang ky|mien phi|co hoi|trung thuong|tich diem|diem thuong|flash sale|\d\s?%|den han|sap het han|nhac no|nhac thanh toan|chua thanh toan|vui long thanh toan|hoa don .*can thanh toan"#
         if has(promo) { return false }
         let account = #"\b(?:tk|stk|tai khoan|the|card|account|acct)\b\s*(?:so\s*)?[:.]?\s*[\dx*]*\d{3,}|[x*]{2,}\d{3,}"#
@@ -54,18 +54,21 @@ enum BankNotice {
     /// sau số dư). Bỏ mã tham chiếu đầu nội dung kiểu "MBVCB.1234567.", dấu cách thừa, rồi bỏ phần chữ mặc định của lệnh chuyển
     static func note(_ text: String, _ fold: String, income: Bool) -> String {
         var start: Int?
+        var bracketed = false
         // Bản bỏ dấu dài bằng văn bản gốc tính theo ký tự (bỏ dấu, đ → d không đổi số ký tự)
         // "GD:" có app dùng cho nội dung (ACB), có app dùng cho số tiền (MB "GD: -35,000VND"): xét sau cùng, bỏ khi theo sau là số
         if let r = fold.range(of: #"\b(?:nd|noi dung(?: gd| giao dich)?|description|desc|content)\s*:"#, options: .regularExpression)
             ?? fold.range(of: #"\bgd\s*:(?!\s*[+-]?\s*\d)"#, options: .regularExpression) {
             start = fold.distance(from: fold.startIndex, to: r.upperBound)
+            // Agribank để nội dung trong ngoặc "(ND: ...)": cắt ở dấu đóng ngoặc
+            bracketed = fold[..<r.lowerBound].last == "("
         } else if let r = text.range(of: #"\b(?:cho|tới|đến|từ)\s+(?=[\p{Lu}0-9])"#, options: .regularExpression) {
             start = text.distance(from: text.startIndex, to: r.upperBound)
         }
         var s: String
         if let start, start <= text.count {
             s = String(text[text.index(text.startIndex, offsetBy: start)...])
-            if let cut = s.firstIndex(where: { "|\n".contains($0) }) { s = String(s[..<cut]) }
+            if let cut = s.firstIndex(where: { "|\n".contains($0) || (bracketed && $0 == ")") }) { s = String(s[..<cut]) }
         } else {
             // Không nhãn: đoạn cuối (tách theo dòng, "|", ";", ". ") có chữ, không có số, không phải chữ mẫu của ngân hàng
             let parts = text.components(separatedBy: CharacterSet(charactersIn: "|\n;"))
@@ -104,7 +107,7 @@ enum BankNotice {
     /// phải tiền giao dịch
     private static func afterBalance(_ r: Range<String.Index>, in fold: String) -> Bool {
         let lo = fold.index(r.lowerBound, offsetBy: -min(30, fold.distance(from: fold.startIndex, to: r.lowerBound)))
-        return fold[lo..<r.lowerBound].range(of: #"(?:so du(?: kha dung| cuoi(?: ky)?| tk)?|\bsd|balance|available)\s*[:=]?\s*(?:la\s*)?(?:vnd\s*)?$"#,
+        return fold[lo..<r.lowerBound].range(of: #"(?:so du(?: kha dung| cuoi(?: ky)?| tk)?|\bsdc?|balance|available)\s*[:=]?\s*(?:la\s*)?(?:vnd\s*)?$"#,
                                              options: .regularExpression) != nil
     }
 

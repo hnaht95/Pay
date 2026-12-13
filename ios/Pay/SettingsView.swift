@@ -1404,30 +1404,26 @@ struct ApplePayHelp: View {
 /// Cách cài tự động hoá Phím tắt để mỗi thông báo biến động số dư của app ngân hàng / ví là Payso tự ghi một khoản. iOS không
 /// cho app tự tạo tự động hoá, nên màn này rút còn một nút mở thẳng app Phím tắt và ba bước, kèm dòng trạng thái lấy từ lần
 /// cuối tác vụ chạy (`BankNoticeIntent.lastRunKey`) để biết đã cài xong. Tự động hoá loại Thông báo chỉ có từ iOS 27 (iOS 18,
-/// 26 không có): máy cũ hơn chỉ báo cần cập nhật
+/// 26 không có); máy nào cũng dùng được tự động hoá Tin nhắn với SMS biến động số dư (lọc tin có chữ "VND")
 struct BankNoticeHelp: View {
     @AppStorage(BankNoticeIntent.lastRunKey) private var lastRun: Double = 0
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         BlurForm {
-            if !Self.supported {
-                Section {
-                    Text(L("Cần iOS 27 trở lên: app Phím tắt từ iOS 27 mới có tự động hoá khi nhận thông báo."))
-                        .font(.system(size: 15))
-                }
-            } else {
-                setup
-            }
+            status
+            if Self.notificationTrigger { notificationSteps }
+            smsSteps
         }
         .softTopEdge(fade: Color(.systemGroupedBackground), back: true)
         .screenTitle(L("Tự ghi từ thông báo ngân hàng"))
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    static var supported: Bool { ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) }
+    /// Phím tắt có tự động hoá "Khi nhận thông báo" từ iOS 27
+    static var notificationTrigger: Bool { ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) }
 
-    @ViewBuilder private var setup: some View {
+    private var status: some View {
         Section {
             HStack(spacing: 10) {
                 Image(systemName: lastRun > 0 ? "checkmark.circle.fill" : "circle.dashed")
@@ -1441,13 +1437,37 @@ struct BankNoticeHelp: View {
                 Label(L("Mở Phím tắt để cài"), systemImage: "arrow.up.forward.app")
             }
             .tint(.primary)
+        } footer: {
+            Text(L("Chỉ ghi thông báo biến động số dư (có số dư hoặc số tài khoản) và tin báo thanh toán, chuyển tiền thành công. Tin OTP, khuyến mãi, nhắc hoá đơn, giao dịch lỗi không được ghi. Giao dịch đã tự ghi từ Ví hoặc từ thông báo khác trong 3 phút thì không ghi lại. Khoản tự ghi sửa hoặc xoá như khoản thường."))
         }
+    }
+
+    private var notificationSteps: some View {
         Section {
             step(1, L("Bấm + tạo phím tắt mới, bấm Sửa, chọn Tự động hoá › Thông báo, chọn app ngân hàng, ví (VCB, Techcombank, MB, MoMo…)."))
             step(2, L("Ô tìm tác vụ: gõ Payso, chọn Ghi từ thông báo ngân hàng."))
             step(3, L("Chạm ô Nội dung, chọn Thông báo, bấm Xong."))
+        } header: {
+            Text(L("Từ thông báo app ngân hàng"))
+        }
+    }
+
+    private var smsSteps: some View {
+        Section {
+            if Self.notificationTrigger {
+                // iOS 27: tự động hoá là phím tắt có điều kiện chạy, thêm trong trình sửa phím tắt
+                step(1, L("Bấm + tạo phím tắt mới, bấm Sửa, chọn Tự động hoá › Tin nhắn, đặt Tin nhắn có chứa: VND."))
+                step(2, L("Ô tìm tác vụ: gõ Payso, chọn Ghi từ thông báo ngân hàng."))
+            } else {
+                step(1, L("Thẻ Tự động hoá › + › Tin nhắn. Chạm Tin nhắn có chứa, gõ VND. Chọn Chạy ngay, bấm Tiếp."))
+                step(2, L("Chọn Tự động hoá trống mới, tìm Payso, chọn Ghi từ thông báo ngân hàng."))
+            }
+            step(3, L("Chạm ô Nội dung, chọn Đầu vào phím tắt, bấm Xong."))
+        } header: {
+            Text(L("Từ SMS biến động số dư"))
         } footer: {
-            Text(L("Chỉ ghi thông báo biến động số dư (có số dư hoặc số tài khoản) và tin báo thanh toán, chuyển tiền thành công. Tin OTP, khuyến mãi, nhắc hoá đơn, giao dịch lỗi không được ghi. Giao dịch đã tự ghi từ Ví hoặc từ thông báo khác trong 3 phút thì không ghi lại. Khoản tự ghi sửa hoặc xoá như khoản thường."))
+            Text(Self.notificationTrigger ? L("Cần đăng ký SMS biến động số dư với ngân hàng.")
+                 : L("Cần đăng ký SMS biến động số dư với ngân hàng. Ở bước 2 đừng chọn ô Ghi từ thông báo ngân hàng có sẵn, ô đó không nhận nội dung tin nhắn."))
         }
     }
 }

@@ -163,6 +163,23 @@ enum SelfTest {
             ("Bạn có 1 lời mời nhận 200.000đ từ bạn bè", nil),
             ("Lãi suất tiết kiệm 6% cho khoản gửi từ 10.000.000đ", nil),
             ("Tổng chi tiêu tháng 11 của bạn là 5.400.000đ", nil),
+            // SMS biến động số dư (tự động hoá Tin nhắn, iOS 18 / 26)
+            ("SD TK 0071000123456 -200,000VND luc 12-12-2026 09:15:01. SD 1,500,000VND. Ref MBVCB.1234567.abc. ND: an trua com tam",
+             .init(amount: 200_000, income: false, note: "an trua com tam")),
+            ("TK 19031234567890 So tien GD:-150,000 So du:2,350,000 ND: thanh toan grab", .init(amount: 150_000, income: false, note: "thanh toan grab")),
+            ("BIDV: TK1234567890 tai BIDV -100,000VND vao 10:20 13/12/2026. So du:5,000,000VND. ND: tien dien T12",
+             .init(amount: 100_000, income: false, note: "tien dien T12")),
+            ("Agribank: 13/12 10:20 TK 1234567890123: -50,000VND (ND: chuyen tien an trua). SD: 3,450,000VND.",
+             .init(amount: 50_000, income: false, note: "an trua")),
+            ("VietinBank:13/12/2026 10:20|TK:1234567890|GD:-500,000VND|SDC:2,000,000VND|ND:tien nha",
+             .init(amount: 500_000, income: false, note: "tien nha")),
+            ("Sacombank 13/12/2026 10:20 TK 0201xxxx1234 PS: -75,000 VND So du kha dung: 1,925,000 VND ND: Highlands Coffee",
+             .init(amount: 75_000, income: false, note: "Highlands Coffee")),
+            ("TPBank: 13/12/26;10:20 TK: xxxx1234 PS:+3,000,000VND SD: 8,000,000VND ND: LE THI C chuyen tien thang 12",
+             .init(amount: 3_000_000, income: true, note: "LE THI C · thang 12")),
+            ("Vietcombank: Ma OTP cua Quy khach la 654321. Giao dich 2,000,000 VND. Khong chia se ma OTP", nil),
+            ("TPBank: Uu dai hoan 50,000VND khi thanh toan QR tai Circle K. Chi tiet LH 1900xxxx", nil),
+            ("BIDV: Khoan vay 50,000,000VND den han thanh toan ngay 20/12. Vui long thanh toan dung han", nil),
         ]
         for (t, want) in notices {
             let got = BankNotice.parse(t)

@@ -10,8 +10,7 @@ enum BankNotice {
         let text = raw.replacingOccurrences(of: "\u{2212}", with: "-")
         let fold = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "vi"))
             .replacingOccurrences(of: "đ", with: "d")
-        // Tin mã xác thực, khuyến mãi: không phải giao dịch
-        if fold.range(of: #"\botp\b|ma xac thuc|ma xac nhan"#, options: .regularExpression) != nil { return nil }
+        guard isTransaction(fold) else { return nil }
 
         // 1. Số tiền có dấu + / - đứng riêng (không dính chữ số trước, như ngày "18-11-2026"): "PS: -50,000 VND", "+1.000.000đ"
         let signed = #"(?<![\w.,])([+-])\s?(\d{1,3}(?:[.,]\d{3})+|\d{4,})(?:[.,]\d{1,2})?(?!\d)"#
@@ -32,6 +31,22 @@ enum BankNotice {
         guard lastOut != nil || lastIn != nil else { return nil }
         let income = (lastIn ?? -1) > (lastOut ?? -1)
         return Txn(amount: v, income: income, note: note(text, fold, income: income))
+    }
+
+    /// Thông báo có phải giao dịch đã xong không. App ngân hàng / ví gửi cả tin OTP, khuyến mãi ("nhận ngay 50.000đ"), nhắc hoá
+    /// đơn, giao dịch lỗi: có số tiền nhưng không phải tiền đã ra / vào. Chỉ nhận khi có dấu hiệu chắc chắn:
+    /// - có số dư ("Số dư", "SD:"): tin biến động số dư của ngân hàng, kể cả hoàn tiền
+    /// - hoặc có số tài khoản / thẻ ("TK 1234", "****5678") hay câu báo xong ("thanh toán thành công", "vừa nhận"), và không có
+    ///   chữ quảng cáo / nhắc nợ
+    static func isTransaction(_ fold: String) -> Bool {
+        func has(_ p: String) -> Bool { fold.range(of: p, options: .regularExpression) != nil }
+        if has(#"\botp\b|ma xac thuc|ma xac nhan|that bai|khong thanh cong|bi tu choi|dang xu ly|cho xu ly"#) { return false }
+        if has(#"\bso du\b|\bsd\s*[:=]?\s*\d|\bbalance\b"#) { return true }
+        let promo = #"khuyen mai|uu dai|voucher|coupon|ma giam|giam gia|giam ngay|hoan tien|hoan toi|qua tang|\btang\s+(?:ngay|ban|\d)|nhan ngay|chi tu|lai suat|khoan vay|vay\b|mo the|mo tai khoan|dang ky|mien phi|co hoi|trung thuong|tich diem|diem thuong|flash sale|\d\s?%|den han|sap het han|nhac no|nhac thanh toan|chua thanh toan|vui long thanh toan|hoa don .*can thanh toan"#
+        if has(promo) { return false }
+        let account = #"\b(?:tk|stk|tai khoan|the|card|account|acct)\b\s*(?:so\s*)?[:.]?\s*[\dx*]*\d{3,}|[x*]{2,}\d{3,}"#
+        let done = #"thanh toan thanh cong|chuyen tien thanh cong|nhan tien thanh cong|giao dich thanh cong|nap tien thanh cong|rut tien thanh cong|da thanh toan|vua thanh toan|da chuyen|vua chuyen|da nhan\b|vua nhan|bien dong so du"#
+        return has(account) || has(done)
     }
 
     /// Nội dung giao dịch: phần sau "ND:", "Nội dung:", "Description:", "GD:" (đến hết dòng / dấu "|"); ví điện tử không có
@@ -119,10 +134,15 @@ struct BankNoticeIntent: AppIntent {
     @Parameter(title: "Nội dung")
     var text: String
 
+    static var parameterSummary: some ParameterSummary { Summary("Ghi từ \(\.$text)") }
+
     static let idPrefix = "bank-"
+    /// Lần cuối tự động hoá chạy (giây từ 1970): Cài đặt dựa vào đây để báo đã cài xong chưa
+    static let lastRunKey = "bankNoticeLast"
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastRunKey)
         guard UserDefaults.standard.bool(forKey: "proActive") else {
             return .result(dialog: IntentDialog(stringLiteral: L("Tự ghi từ thông báo ngân hàng cần Payso Pro. Mở Payso để nâng cấp.")))
         }

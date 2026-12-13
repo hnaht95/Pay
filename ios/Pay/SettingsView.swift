@@ -1401,23 +1401,54 @@ struct ApplePayHelp: View {
     }
 }
 
-/// Cách cài tự động hoá Phím tắt để mỗi thông báo biến động số dư của app ngân hàng / ví là Payso tự ghi một khoản
+/// Cách cài tự động hoá Phím tắt để mỗi thông báo biến động số dư của app ngân hàng / ví là Payso tự ghi một khoản. iOS không
+/// cho app tự tạo tự động hoá, nên màn này rút còn một nút mở thẳng app Phím tắt và ba bước, kèm dòng trạng thái lấy từ lần
+/// cuối tác vụ chạy (`BankNoticeIntent.lastRunKey`) để biết đã cài xong. Tự động hoá loại Thông báo chỉ có từ iOS 27 (iOS 18,
+/// 26 không có): máy cũ hơn chỉ báo cần cập nhật
 struct BankNoticeHelp: View {
+    @AppStorage(BankNoticeIntent.lastRunKey) private var lastRun: Double = 0
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
         BlurForm {
-            Section {
-                step(1, L("Mở app Phím tắt, chọn thẻ Tự động hoá, bấm + rồi chọn Thông báo."))
-                step(2, L("Chọn các app ngân hàng, ví muốn theo dõi (VCB, Techcombank, MB, MoMo…), đặt Chạy ngay (không cần xác nhận), bấm Tiếp."))
-                step(3, L("Chọn Tác vụ mới, tìm Payso, chọn Ghi từ thông báo ngân hàng."))
-                step(4, L("Chạm ô Nội dung, chọn biến Thông báo."))
-                step(5, L("Bấm Xong. Từ giờ mỗi thông báo biến động số dư: tiền ra thành khoản chi, tiền vào thành khoản thu, ghi chú lấy nội dung chuyển khoản, danh mục đoán theo nội dung."))
-            } footer: {
-                Text(L("Cần bật thông báo biến động số dư trong app ngân hàng và thông báo phải về iPhone này. Tin OTP, khuyến mãi không được ghi. Giao dịch đã tự ghi từ Ví hoặc từ thông báo khác trong 3 phút thì không ghi lại. Khoản tự ghi sửa hoặc xoá như khoản thường."))
+            if !Self.supported {
+                Section {
+                    Text(L("Cần iOS 27 trở lên: app Phím tắt từ iOS 27 mới có tự động hoá khi nhận thông báo."))
+                        .font(.system(size: 15))
+                }
+            } else {
+                setup
             }
         }
         .softTopEdge(fade: Color(.systemGroupedBackground), back: true)
         .screenTitle(L("Tự ghi từ thông báo ngân hàng"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    static var supported: Bool { ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) }
+
+    @ViewBuilder private var setup: some View {
+        Section {
+            HStack(spacing: 10) {
+                Image(systemName: lastRun > 0 ? "checkmark.circle.fill" : "circle.dashed")
+                    .foregroundStyle(lastRun > 0 ? Palette.goodInk : Color.secondary)
+                Text(lastRun > 0
+                     ? L("Đang chạy · nhận thông báo lần cuối %@", Date(timeIntervalSince1970: lastRun).formatted(.relative(presentation: .named).locale(Lang.locale)))
+                     : L("Chưa cài"))
+                    .font(.system(size: 15))
+            }
+            Button { openURL(URL(string: "shortcuts://")!) } label: {
+                Label(L("Mở Phím tắt để cài"), systemImage: "arrow.up.forward.app")
+            }
+            .tint(.primary)
+        }
+        Section {
+            step(1, L("Bấm + tạo phím tắt mới, bấm Sửa, chọn Tự động hoá › Thông báo, chọn app ngân hàng, ví (VCB, Techcombank, MB, MoMo…)."))
+            step(2, L("Ô tìm tác vụ: gõ Payso, chọn Ghi từ thông báo ngân hàng."))
+            step(3, L("Chạm ô Nội dung, chọn Thông báo, bấm Xong."))
+        } footer: {
+            Text(L("Chỉ ghi thông báo biến động số dư (có số dư hoặc số tài khoản) và tin báo thanh toán, chuyển tiền thành công. Tin OTP, khuyến mãi, nhắc hoá đơn, giao dịch lỗi không được ghi. Giao dịch đã tự ghi từ Ví hoặc từ thông báo khác trong 3 phút thì không ghi lại. Khoản tự ghi sửa hoặc xoá như khoản thường."))
+        }
     }
 }
 

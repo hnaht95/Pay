@@ -150,6 +150,19 @@ enum SelfTest {
              .init(amount: 106_000, income: false, note: "")),
             ("TK 150239966 +300,000 VND. SD 4,552,200 VND. ND: TRAN THI B CK tra tien lau", .init(amount: 300_000, income: true, note: "TRAN THI B · tra tien lau")),
             ("TK 150239966 -45,000 VND. SD 4,207,200 VND. ND: HIGHLANDS COFFEE", .init(amount: 45_000, income: false, note: "HIGHLANDS COFFEE")),
+            ("Bạn vừa thanh toán 45.000đ cho Circle K", .init(amount: 45_000, income: false, note: "Circle K")),
+            // Hoàn tiền thật có số dư: vẫn ghi
+            ("TK 150239966 +20,000 VND. SD 4,227,200 VND. ND: Hoan tien Shopee", .init(amount: 20_000, income: true, note: "Hoan tien Shopee")),
+            // Có số tiền nhưng không phải giao dịch đã xong: không ghi
+            ("Nhận ngay 50.000đ khi mở thẻ tín dụng hôm nay", nil),
+            ("MoMo tặng bạn voucher 100.000đ, dùng trước 30/11", nil),
+            ("Thanh toán hoá đơn điện 350.000đ trước ngày 25 để tránh phí trễ hạn", nil),
+            ("Hoá đơn internet tháng 11: 220.000đ đã đến hạn", nil),
+            ("Giao dịch chuyển tiền 500.000 VND không thành công", nil),
+            ("Giảm -30.000đ cho đơn từ 99.000đ, chỉ hôm nay", nil),
+            ("Bạn có 1 lời mời nhận 200.000đ từ bạn bè", nil),
+            ("Lãi suất tiết kiệm 6% cho khoản gửi từ 10.000.000đ", nil),
+            ("Tổng chi tiêu tháng 11 của bạn là 5.400.000đ", nil),
         ]
         for (t, want) in notices {
             let got = BankNotice.parse(t)

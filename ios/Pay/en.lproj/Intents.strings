@@ -1,0 +1,10 @@
+/* Tên, mô tả, ô của tác vụ Phím tắt (App Intents), theo ngôn ngữ máy */
+"Ghi từ thông báo ngân hàng" = "Log from bank notification";
+"Đọc thông báo biến động số dư của app ngân hàng hoặc ví và ghi khoản chi / thu. Dùng trong Tự động hoá > Thông báo: gán Thông báo vào ô Nội dung." = "Reads a balance-change notification or SMS from a bank or wallet and logs the expense or income. Use it in an automation: set Text to the Notification or Shortcut Input.";
+"Nội dung" = "Text";
+"Ghi giao dịch thẻ" = "Log card payment";
+"Ghi một khoản chi từ giao dịch thẻ trong Ví; số tiền âm hoặc hoàn tiền thì ghi khoản thu. Dùng trong Tự động hoá > Giao dịch: gán Số tiền và Người bán của giao dịch." = "Logs an expense from a Wallet card transaction; a negative amount or a refund is logged as income. Use it in a Transaction automation: set Amount and Merchant.";
+"Số tiền" = "Amount";
+"Người bán" = "Merchant";
+"Thẻ tín dụng" = "Credit card";
+"Loại giao dịch" = "Transaction type";

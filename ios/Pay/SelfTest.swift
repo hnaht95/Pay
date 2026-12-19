@@ -180,11 +180,39 @@ enum SelfTest {
             ("Vietcombank: Ma OTP cua Quy khach la 654321. Giao dich 2,000,000 VND. Khong chia se ma OTP", nil),
             ("TPBank: Uu dai hoan 50,000VND khi thanh toan QR tai Circle K. Chi tiet LH 1900xxxx", nil),
             ("BIDV: Khoan vay 50,000,000VND den han thanh toan ngay 20/12. Vui long thanh toan dung han", nil),
+            // Code review 19/12: có dấu, số tiền ở cuối (từng văng app vì vị trí lệch giữa bản có dấu và bản bỏ dấu)
+            ("Tài khoản 1234 đã được ghi có ở đây với nhiều chữ có dấu ở đầu đây này rồi tiền về +2,000,000đ",
+             .init(amount: 2_000_000, income: true, note: "")),
+            ("NGUYỄN VĂN THANH chuyển tiền ăn sáng. TK 1234 -30,000đ", .init(amount: 30_000, income: false, note: "ăn sáng")),
+            ("TK 1234 -30,000d. SD 100,000d. NGUYỄN VĂN THANH chuyển tiền ăn sáng", .init(amount: 30_000, income: false, note: "ăn sáng")),
+            // Hotline sau dấu "-" không phải số tiền
+            ("Vietcombank - 19001234: TK 0071000123456 -100,000 VND ND: cafe", .init(amount: 100_000, income: false, note: "cafe")),
+            // Giao dịch thật không có số dư: nội dung có chữ "vay", "tăng 500.000", số TK viết liền, "đã chuyển"
+            ("Chuyen tien thanh cong 2.000.000d toi TK 0123456 noi dung tra no vay",
+             .init(amount: 2_000_000, income: false, note: "")),
+            ("TK 1234 vua tang 500.000 VND tu NGUYEN VAN A", .init(amount: 500_000, income: true, note: "")),
+            ("BIDV: TK1234567890 tai BIDV -45,000VND luc 10:00 ND: tra tien", .init(amount: 45_000, income: false, note: "")),
+            ("Bạn đã chuyển 500.000đ cho người nhận TRAN VAN B", .init(amount: 500_000, income: false, note: "")),
+            // Vẫn là quảng cáo
+            ("Vay tiêu dùng lên tới 500.000.000đ, lãi suất ưu đãi. Đăng ký ngay", nil),
+            ("Tặng 50.000đ cho bạn mới mở tài khoản", nil),
         ]
         for (t, want) in notices {
             let got = BankNotice.parse(t)
             check("thông báo NH: \(t.suffix(40))", got == want, "\(got.map { "\($0.amount) \($0.income) [\($0.note)]" } ?? "nil")")
         }
+        // Chống ghi trùng: Ví cùng số tiền → trùng; thông báo / SMS khác cùng nội dung → trùng; khác nội dung (2 ly cà phê) → ghi
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        func ex(_ id: String, _ a: Int, ago: Double = 0, cat: String = "an") -> Expense {
+            Expense(id: id, t: nowMs - ago * 1000, a: a, n: "x", c: cat)
+        }
+        let cafe = BankNoticeIntent.idPrefix + BankNoticeIntent.noteTag("cafe") + "1"
+        check("trùng: Ví 45k vừa ghi", BankNoticeIntent.isDuplicate([ex("wallet-1", 45_000)], amount: 45_000, income: false, note: "Circle K", now: nowMs))
+        check("trùng: thông báo cùng nội dung", BankNoticeIntent.isDuplicate([ex(cafe, 45_000)], amount: 45_000, income: false, note: "Cafe", now: nowMs))
+        check("không trùng: 2 ly khác nội dung", !BankNoticeIntent.isDuplicate([ex(cafe, 45_000)], amount: 45_000, income: false, note: "an sang", now: nowMs))
+        check("không trùng: quá 3 phút", !BankNoticeIntent.isDuplicate([ex(cafe, 45_000, ago: 200)], amount: 45_000, income: false, note: "cafe", now: nowMs))
+        check("không trùng: khác chiều", !BankNoticeIntent.isDuplicate([ex(cafe, 45_000)], amount: 45_000, income: true, note: "cafe", now: nowMs))
+        check("trùng: khoản bank- cũ không có dấu nội dung", BankNoticeIntent.isDuplicate([ex("bank-ABC-DEF", 45_000)], amount: 45_000, income: false, note: "y", now: nowMs))
         check("thông báo NH \"an sang\" → Ăn uống", store.guessCategory("an sang") == "an", store.guessCategory("an sang"))
         check("thông báo NH không nhãn: dò cả thông báo → Ăn uống",
               Category.guess("TK 150239966 | -5,000 VND | NGUYEN VAN THANH chuyen tien an sang") == "an")

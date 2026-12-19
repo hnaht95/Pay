@@ -1,0 +1,10 @@
+/* Tên, mô tả, ô của tác vụ Phím tắt (App Intents), theo ngôn ngữ máy */
+"Ghi từ thông báo ngân hàng" = "Ghi từ thông báo ngân hàng";
+"Đọc thông báo biến động số dư của app ngân hàng hoặc ví và ghi khoản chi / thu. Dùng trong Tự động hoá > Thông báo: gán Thông báo vào ô Nội dung." = "Đọc thông báo biến động số dư của app ngân hàng hoặc ví và ghi khoản chi / thu. Dùng trong Tự động hoá > Thông báo: gán Thông báo vào ô Nội dung.";
+"Nội dung" = "Nội dung";
+"Ghi giao dịch thẻ" = "Ghi giao dịch thẻ";
+"Ghi một khoản chi từ giao dịch thẻ trong Ví; số tiền âm hoặc hoàn tiền thì ghi khoản thu. Dùng trong Tự động hoá > Giao dịch: gán Số tiền và Người bán của giao dịch." = "Ghi một khoản chi từ giao dịch thẻ trong Ví; số tiền âm hoặc hoàn tiền thì ghi khoản thu. Dùng trong Tự động hoá > Giao dịch: gán Số tiền và Người bán của giao dịch.";
+"Số tiền" = "Số tiền";
+"Người bán" = "Người bán";
+"Thẻ tín dụng" = "Thẻ tín dụng";
+"Loại giao dịch" = "Loại giao dịch";

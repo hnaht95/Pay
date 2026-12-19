@@ -12,15 +12,17 @@ enum BankNotice {
             .replacingOccurrences(of: "đ", with: "d")
         guard isTransaction(fold) else { return nil }
 
-        // 1. Số tiền có dấu + / - đứng riêng (không dính chữ số trước, như ngày "18-11-2026"): "PS: -50,000 VND", "+1.000.000đ"
-        let signed = #"(?<![\w.,])([+-])\s?(\d{1,3}(?:[.,]\d{3})+|\d{4,})(?:[.,]\d{1,2})?(?!\d)"#
-        for m in matches(signed, in: text) where !afterBalance(m.range, in: fold) {
+        // 1. Số tiền có dấu + / - đứng riêng (không dính chữ số trước, như ngày "18-11-2026"): "PS: -50,000 VND", "+1.000.000đ".
+        // Số không có dấu phân cách thì phải có đơn vị tiền theo sau: "Vietcombank - 19001234" là hotline, không phải tiền ra.
+        // Dò trên bản bỏ dấu: vị trí khớp dùng tiếp cho afterBalance(fold), dò trên văn bản có dấu thì lệch vị trí, có khi văng app
+        let signed = #"(?<![\w.,])([+-])\s?(\d{1,3}(?:[.,]\d{3})+|\d{4,}(?=(?:[.,]\d{1,2})?\s?(?:vnd|d\b|dong)))(?:[.,]\d{1,2})?(?!\d)"#
+        for m in matches(signed, in: fold) where !afterBalance(m.range, in: fold) {
             guard let v = Int(m.groups[1].filter(\.isNumber)), v > 0 else { continue }
             let income = m.groups[0] == "+"
             return Txn(amount: v, income: income, note: note(text, fold, income: income))
         }
         // 2. Không có dấu: chữ cho biết hướng ("giảm", "thanh toán" / "tăng", "nhận") và số tiền đầu tiên không phải số dư
-        let out = #"giam|bi tru|da tru|thanh toan|chi tieu|chuyen tien thanh cong|chuyen di|ghi no|debit|paid|payment"#
+        let out = #"giam|bi tru|da tru|thanh toan|chi tieu|chuyen tien thanh cong|chuyen di|da chuyen|vua chuyen|ghi no|debit|paid|payment"#
         let inn = #"tang|duoc cong|cong tien|cong vao|nhan|duoc chuyen|chuyen den|ghi co|credit|received"#
         let money = #"(?<![\w.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,})(?:[.,]\d{1,2})?\s?(?:vnd|d\b|dong)"#
         guard let m = matches(money, in: fold).first(where: { !afterBalance($0.range, in: fold) }),
@@ -42,9 +44,9 @@ enum BankNotice {
         func has(_ p: String) -> Bool { fold.range(of: p, options: .regularExpression) != nil }
         if has(#"\botp\b|ma xac thuc|ma xac nhan|that bai|khong thanh cong|bi tu choi|dang xu ly|cho xu ly"#) { return false }
         if has(#"\bso du\b|\bsdc?\s*[:=]?\s*\d|\bbalance\b"#) { return true }
-        let promo = #"khuyen mai|uu dai|voucher|coupon|ma giam|giam gia|giam ngay|hoan tien|hoan toi|qua tang|\btang\s+(?:ngay|ban|\d)|nhan ngay|chi tu|lai suat|khoan vay|vay\b|mo the|mo tai khoan|dang ky|mien phi|co hoi|trung thuong|tich diem|diem thuong|flash sale|\d\s?%|den han|sap het han|nhac no|nhac thanh toan|chua thanh toan|vui long thanh toan|hoa don .*can thanh toan"#
+        let promo = #"khuyen mai|uu dai|voucher|coupon|ma giam|giam gia|giam ngay|hoan tien|hoan toi|qua tang|\btang\s+(?:ngay|ban)|(?<!vua )(?<!da )(?<!duoc )\btang\s+\d|nhan ngay|chi tu|lai suat|khoan vay|\bvay (?:tieu dung|tin chap|online|nhanh|ngay|von|len)|mo the|mo tai khoan|dang ky|mien phi|co hoi|trung thuong|tich diem|diem thuong|flash sale|\d\s?%|den han|sap het han|nhac no|nhac thanh toan|chua thanh toan|vui long thanh toan|hoa don .*can thanh toan"#
         if has(promo) { return false }
-        let account = #"\b(?:tk|stk|tai khoan|the|card|account|acct)\b\s*(?:so\s*)?[:.]?\s*[\dx*]*\d{3,}|[x*]{2,}\d{3,}"#
+        let account = #"\b(?:tk|stk|tai khoan|the|card|account|acct)(?:\b|(?=\d))\s*(?:so\s*)?[:.]?\s*[\dx*]*\d{3,}|[x*]{2,}\d{3,}"#
         let done = #"thanh toan thanh cong|chuyen tien thanh cong|nhan tien thanh cong|giao dich thanh cong|nap tien thanh cong|rut tien thanh cong|da thanh toan|vua thanh toan|da chuyen|vua chuyen|da nhan\b|vua nhan|bien dong so du"#
         return has(account) || has(done)
     }
@@ -92,8 +94,8 @@ enum BankNotice {
         let boiler = #"(?i:chuyen tien|chuyen khoan|chuyển tiền|chuyển khoản|ck|ct|tra tien|trả tiền)\b"#
         var out = s
         // Tên viết hoa (phân biệt hoa thường, chữ cái lẻ "B" cũng tính) ngay trước chữ chuyển tiền
-        if let r = out.range(of: #"^((?:[A-Z]+\s+){2,6}?)"# + boiler, options: .regularExpression),
-           let name = out.range(of: #"^(?:[A-Z]+\s+){2,6}?(?="# + boiler + ")", options: .regularExpression) {
+        if let r = out.range(of: #"^((?:\p{Lu}+\s+){2,6}?)"# + boiler, options: .regularExpression),
+           let name = out.range(of: #"^(?:\p{Lu}+\s+){2,6}?(?="# + boiler + ")", options: .regularExpression) {
             let who = out[name].trimmingCharacters(in: .whitespaces)
             out = String(out[r.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " .,;:-"))
             if income { out = out.isEmpty ? who : who + " · " + out }
@@ -130,11 +132,11 @@ enum BankNotice {
 /// "Ghi từ thông báo ngân hàng" của Payso và gán Thông báo vào ô Nội dung. Mỗi thông báo biến động số dư là một khoản chi / thu.
 /// Cùng giao dịch đã tự ghi (từ thông báo khác hoặc từ giao dịch thẻ trong Ví) trong 3 phút thì không ghi lại
 struct BankNoticeIntent: AppIntent {
-    static let title: LocalizedStringResource = "Ghi từ thông báo ngân hàng"
-    static let description = IntentDescription("Đọc thông báo biến động số dư của app ngân hàng hoặc ví và ghi khoản chi / thu. Dùng trong Tự động hoá > Thông báo: gán Thông báo vào ô Nội dung.")
+    static let title = LocalizedStringResource("Ghi từ thông báo ngân hàng", table: "Intents")
+    static let description = IntentDescription(LocalizedStringResource("Đọc thông báo biến động số dư của app ngân hàng hoặc ví và ghi khoản chi / thu. Dùng trong Tự động hoá > Thông báo: gán Thông báo vào ô Nội dung.", table: "Intents"))
     static let openAppWhenRun = false
 
-    @Parameter(title: "Nội dung")
+    @Parameter(title: LocalizedStringResource("Nội dung", table: "Intents"))
     var text: String
 
     static var parameterSummary: some ParameterSummary { Summary("Ghi từ \(\.$text)") }
@@ -142,6 +144,26 @@ struct BankNoticeIntent: AppIntent {
     static let idPrefix = "bank-"
     /// Lần cuối tự động hoá chạy (giây từ 1970): Cài đặt dựa vào đây để báo đã cài xong chưa
     static let lastRunKey = "bankNoticeLast"
+
+    /// Đã tự ghi giao dịch này trong 3 phút chưa:
+    /// - khoản từ Ví (Apple Pay): cùng số tiền, cùng chiều (ghi chú là tên cửa hàng, khác hẳn nội dung thông báo)
+    /// - khoản từ thông báo / SMS khác: cùng số tiền, cùng chiều và cùng nội dung; hai ly cà phê 45.000đ khác nội dung vẫn ghi cả hai.
+    ///   Nội dung so qua dấu ghi trong mã khoản (noteTag), không so ghi chú vì người dùng có thể đã sửa
+    static func isDuplicate(_ all: [Expense], amount: Int, income: Bool, note: String, now: Double) -> Bool {
+        let tag = idPrefix + noteTag(note)
+        return all.contains { e in
+            guard e.a == amount, e.isIncome == income, abs(now - e.t) < CardPaymentIntent.dupWindow else { return false }
+            if e.id.hasPrefix(CardPaymentIntent.idPrefix) { return true }
+            return e.id.hasPrefix(idPrefix) && (e.id.hasPrefix(tag) || !e.id.dropFirst(idPrefix.count).contains("~"))
+        }
+    }
+
+    /// Dấu nội dung gắn vào mã khoản: "bank-<8 số hex>~"; khoản ghi trước bản này không có dấu thì coi như khớp mọi nội dung
+    static func noteTag(_ note: String) -> String {
+        var h: UInt32 = 2166136261
+        for b in strip(note).filter({ $0.isLetter || $0.isNumber }).utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return String(format: "%08x~", h)
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -154,16 +176,14 @@ struct BankNoticeIntent: AppIntent {
         }
         let store = Store.shared
         let now = Date().timeIntervalSince1970 * 1000
-        let auto = [Self.idPrefix, CardPaymentIntent.idPrefix]
-        if store.all.contains(where: { e in auto.contains(where: { e.id.hasPrefix($0) }) && e.a == t.amount
-            && e.isIncome == t.income && abs(now - e.t) < CardPaymentIntent.dupWindow }) {
+        if Self.isDuplicate(store.all, amount: t.amount, income: t.income, note: t.note, now: now) {
             return .result(dialog: IntentDialog(stringLiteral: L("Đã ghi %@ rồi, không ghi lại.", fmt(t.amount))))
         }
         // Ghi chú không đoán được thì dò từ khoá trên cả thông báo ("an sang" lọt ở chỗ ngân hàng không gắn nhãn)
         var cat = t.income ? store.guessIncome(t.note) : store.guessCategory(t.note)
         if !t.income, cat == "khac" { cat = Category.guess(text) }
         let note = t.note.isEmpty ? (t.income ? L("Được chuyển") : L("Chuyển khoản")) : t.note
-        store.add(amount: t.amount, note: note, cat: cat, toast: false, idPrefix: Self.idPrefix)
+        store.add(amount: t.amount, note: note, cat: cat, toast: false, idPrefix: Self.idPrefix + Self.noteTag(t.note))
         return .result(dialog: IntentDialog(stringLiteral: t.income ? L("Đã ghi khoản thu %@.", fmt(t.amount)) : L("Đã ghi %@ %@.", fmt(t.amount), note)))
     }
 }

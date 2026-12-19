@@ -88,9 +88,9 @@ struct PayShortcuts: AppShortcutsProvider {
         AppShortcut(intent: PhotoIntent(), phrases: ["Chụp hoá đơn bằng \(.applicationName)", "\(.applicationName) chụp hoá đơn"],
                     shortTitle: "Chụp hoá đơn", systemImageName: "camera.fill")
         AppShortcut(intent: CardPaymentIntent(), phrases: ["Ghi giao dịch thẻ bằng \(.applicationName)"],
-                    shortTitle: "Ghi giao dịch thẻ", systemImageName: "creditcard")
+                    shortTitle: LocalizedStringResource("Ghi giao dịch thẻ", table: "Intents"), systemImageName: "creditcard")
         AppShortcut(intent: BankNoticeIntent(), phrases: ["Ghi thông báo ngân hàng bằng \(.applicationName)"],
-                    shortTitle: "Ghi từ thông báo ngân hàng", systemImageName: "bell.badge")
+                    shortTitle: LocalizedStringResource("Ghi từ thông báo ngân hàng", table: "Intents"), systemImageName: "bell.badge")
         AppShortcut(intent: AddIntent(), phrases: ["Nhập chi tiêu bằng \(.applicationName)", "\(.applicationName) nhập khoản chi"],
                     shortTitle: "Nhập khoản chi", systemImageName: "plus")
     }
@@ -100,24 +100,24 @@ struct PayShortcuts: AppShortcutsProvider {
 /// của Pay rồi gán Số tiền và Người bán của giao dịch vào hai ô. Mỗi lần quẹt thẻ là có một khoản chi, không phải mở app.
 /// Số tiền âm / có chữ hoàn tiền thì ghi khoản thu "Được chuyển". Tự động hoá chạy hai lần cho một giao dịch thì chỉ ghi một.
 struct CardPaymentIntent: AppIntent {
-    static let title: LocalizedStringResource = "Ghi giao dịch thẻ"
-    static let description = IntentDescription("Ghi một khoản chi từ giao dịch thẻ trong Ví; số tiền âm hoặc hoàn tiền thì ghi khoản thu. Dùng trong Tự động hoá > Giao dịch: gán Số tiền và Người bán của giao dịch.")
+    static let title = LocalizedStringResource("Ghi giao dịch thẻ", table: "Intents")
+    static let description = IntentDescription(LocalizedStringResource("Ghi một khoản chi từ giao dịch thẻ trong Ví; số tiền âm hoặc hoàn tiền thì ghi khoản thu. Dùng trong Tự động hoá > Giao dịch: gán Số tiền và Người bán của giao dịch.", table: "Intents"))
     static let openAppWhenRun = false
     // Lưu ý: mô tả của App Intent không được chứa chữ "Apple" (App Store Connect trả về ITMS-90626)
 
     /// Nhận dạng chữ để chịu được mọi kiểu Phím tắt đưa vào: "₫35.000", "35,000.00 VND", "35000", "-35.000", "(35.000 ₫)"
-    @Parameter(title: "Số tiền")
+    @Parameter(title: LocalizedStringResource("Số tiền", table: "Intents"))
     var amount: String
 
-    @Parameter(title: "Người bán")
+    @Parameter(title: LocalizedStringResource("Người bán", table: "Intents"))
     var merchant: String?
 
     /// Mỗi tự động hoá Giao dịch gắn với một thẻ trong Ví: thẻ tín dụng thì bật để khoản tự ghi chưa trừ vào số dư
-    @Parameter(title: "Thẻ tín dụng", default: false)
+    @Parameter(title: LocalizedStringResource("Thẻ tín dụng", table: "Intents"), default: false)
     var credit: Bool
 
     /// Không bắt buộc: gán tên / loại giao dịch nếu có, chứa "Refund" / "Hoàn tiền" thì ghi là hoàn tiền
-    @Parameter(title: "Loại giao dịch")
+    @Parameter(title: LocalizedStringResource("Loại giao dịch", table: "Intents"))
     var kind: String?
 
     /// Mã khoản tự ghi bắt đầu bằng chữ này để nhận ra khi chống ghi trùng
@@ -148,8 +148,9 @@ struct CardPaymentIntent: AppIntent {
         let cat = refund ? Self.refundCat : store.guessCategory(shop)
         let now = Date().timeIntervalSince1970 * 1000
         let key = note.lowercased()
-        if store.all.contains(where: { $0.id.hasPrefix(Self.idPrefix) && $0.a == a && $0.isIncome == refund
-            && ($0.n ?? "").lowercased() == key && abs(now - $0.t) < Self.dupWindow }) {
+        // Trùng: tự động hoá Ví chạy lại (cùng cửa hàng), hoặc thông báo / SMS ngân hàng của giao dịch này đã đến trước (cùng số tiền)
+        if store.all.contains(where: { $0.a == a && $0.isIncome == refund && abs(now - $0.t) < Self.dupWindow
+            && (($0.id.hasPrefix(Self.idPrefix) && ($0.n ?? "").lowercased() == key) || $0.id.hasPrefix(BankNoticeIntent.idPrefix)) }) {
             return .result(dialog: IntentDialog(stringLiteral: refund ? L("Đã ghi hoàn tiền %@ %@ rồi, không ghi lại.", fmt(a), name)
                                                                       : L("Đã ghi %@ %@ rồi, không ghi lại.", fmt(a), name)))
         }

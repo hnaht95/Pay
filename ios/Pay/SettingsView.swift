@@ -1407,6 +1407,7 @@ struct ApplePayHelp: View {
 /// 26 không có); máy nào cũng dùng được tự động hoá Tin nhắn với SMS biến động số dư (lọc tin có chữ "VND")
 struct BankNoticeHelp: View {
     @AppStorage(BankNoticeIntent.lastRunKey) private var lastRun: Double = 0
+    @AppStorage("proActive") private var pro = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -1426,12 +1427,8 @@ struct BankNoticeHelp: View {
     private var status: some View {
         Section {
             HStack(spacing: 10) {
-                Image(systemName: lastRun > 0 ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(lastRun > 0 ? Palette.goodInk : Color.secondary)
-                Text(lastRun > 0
-                     ? L("Đang chạy · nhận thông báo lần cuối %@", Date(timeIntervalSince1970: lastRun).formatted(.relative(presentation: .named).locale(Lang.locale)))
-                     : L("Chưa cài"))
-                    .font(.system(size: 15))
+                Image(systemName: state.icon).foregroundStyle(state.color)
+                Text(state.text).font(.system(size: 15))
             }
             Button { openURL(URL(string: "shortcuts://")!) } label: {
                 Label(L("Mở Phím tắt để cài"), systemImage: "arrow.up.forward.app")
@@ -1440,6 +1437,19 @@ struct BankNoticeHelp: View {
         } footer: {
             Text(L("Chỉ ghi thông báo biến động số dư (có số dư hoặc số tài khoản) và tin báo thanh toán, chuyển tiền thành công. Tin OTP, khuyến mãi, nhắc hoá đơn, giao dịch lỗi không được ghi. Giao dịch đã tự ghi từ Ví hoặc từ thông báo khác trong 3 phút thì không ghi lại. Khoản tự ghi sửa hoặc xoá như khoản thường."))
         }
+    }
+
+    /// Trạng thái từ lần cuối tác vụ chạy: chưa chạy lần nào là chưa cài; chạy rồi mà chưa có Pro thì không ghi gì; quá 14 ngày
+    /// không chạy thì có thể tự động hoá đã tắt / xoá
+    private var state: (icon: String, color: Color, text: String) {
+        guard lastRun > 0 else { return ("circle.dashed", .secondary, L("Chưa cài")) }
+        let last = Date(timeIntervalSince1970: lastRun)
+        let ago = last.formatted(.relative(presentation: .named).locale(Lang.locale))
+        if !pro { return ("exclamationmark.circle.fill", .orange, L("Đã nhận thông báo nhưng chưa ghi: cần Payso Pro")) }
+        if Date().timeIntervalSince(last) > 14 * 86400 {
+            return ("exclamationmark.circle.fill", .orange, L("Không nhận thông báo từ %@. Kiểm tra tự động hoá còn bật.", ago))
+        }
+        return ("checkmark.circle.fill", Palette.goodInk, L("Đang chạy · nhận thông báo lần cuối %@", ago))
     }
 
     private var notificationSteps: some View {
@@ -1466,8 +1476,8 @@ struct BankNoticeHelp: View {
         } header: {
             Text(L("Từ SMS biến động số dư"))
         } footer: {
-            Text(Self.notificationTrigger ? L("Cần đăng ký SMS biến động số dư với ngân hàng.")
-                 : L("Cần đăng ký SMS biến động số dư với ngân hàng. Ở bước 2 đừng chọn ô Ghi từ thông báo ngân hàng có sẵn, ô đó không nhận nội dung tin nhắn."))
+            Text(Self.notificationTrigger ? L("Cần đăng ký SMS biến động số dư với ngân hàng. SMS ngân hàng ghi VNĐ thì tạo thêm một tự động hoá như trên với chữ VNĐ.")
+                 : L("Cần đăng ký SMS biến động số dư với ngân hàng. SMS ngân hàng ghi VNĐ thì tạo thêm một tự động hoá như trên với chữ VNĐ. Ở bước 2 đừng chọn ô Ghi từ thông báo ngân hàng có sẵn, ô đó không nhận nội dung tin nhắn."))
         }
     }
 }

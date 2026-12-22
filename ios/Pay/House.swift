@@ -306,6 +306,10 @@ final class House: ObservableObject {
     private var edits = 0
     /// Đang tạo nhóm / đang lưu khoản chung: bấm nút lần nữa khi mạng chậm thì bỏ qua, không tạo hai lần
     private var creatingGroup = false, addingSpend = false
+    /// Các lần trả đang ghi
+    private var settling: Set<HouseTransfer> = []
+    /// Khoản / lần trả vừa vuốt xoá: ẩn ngay trên máy, chờ hết thanh Hoàn tác mới xoá thật trên iCloud (xem softDelete)
+    @Published private(set) var hidden: Set<String> = []
 
     private init() {
         #if DEBUG
@@ -1238,10 +1242,7 @@ final class House: ObservableObject {
 
     /// Hoàn tác khoản vừa ghi bằng giọng nói vào nhóm `group` (không cần đang mở nhóm đó)
     func undoQuickSpend(_ id: String, in group: String) async {
-        let back = currentID
-        currentID = group
-        defer { currentID = back }
-        await delete(id)
+        await delete(id, in: group)
     }
 
     /// Đọc trong câu nói ai trả và chia cho ai, rồi bỏ các chữ đó khỏi câu (phần còn lại là số tiền và ghi chú):
@@ -1311,10 +1312,12 @@ final class House: ObservableObject {
     }
 
     /// Sửa một khoản chung (số tiền, ghi chú, ai trả, chia cho ai, danh mục); giữ nguyên ngày.
-    func updateSpend(_ e: HouseSpend) async -> Bool {
+    /// original: khoản như lúc mở bảng sửa. Trong lúc bảng mở mà người khác đã sửa khoản này thì không ghi đè, báo để mở lại
+    func updateSpend(_ e: HouseSpend, original: HouseSpend) async -> Bool {
         if demo, let i = cur, let j = groups[i].spends.firstIndex(where: { $0.id == e.id }) { groups[i].spends[j] = e; return true }
         guard current?.canEdit(e.id) ?? true else { Store.shared.showError(L("Chỉ người thêm khoản này hoặc chủ nhóm mới sửa được.")); return false }
-        guard let r = record(e.id) else { stale(); return false }
+        guard let r = record(e.id), let live = current?.spends.first(where: { $0.id == e.id }) else { stale(); return false }
+        guard Self.spendSig(live) == Self.spendSig(original) else { Store.shared.showError(Self.changedByOther); return false }
         guard knows(e.shares + [e.payer]) else { stale(); return false }
         r["amount"] = Int64(e.amount); r["note"] = e.note; r["payer"] = e.payer; r["shares"] = e.shares; r["cat"] = e.cat
         // Chỉ đụng tới trường `fixed` khi khoản có số riêng, hoặc trước đó có mà nay bỏ: khoản chia đều không cần trường này
@@ -1423,6 +1426,8 @@ final class House: ObservableObject {
                 if part <= 0 { store.remove(id: e.id, toast: false); continue }
                 // Phần trong nhóm không đổi từ lần khớp trước mà số tiền cá nhân khác: người dùng tự sửa khoản của mình, để nguyên
                 if before == part { continue }
+                // Máy này chưa từng khớp khoản này (máy thứ hai, cài lại) mà khoản đã được sửa: có thể là sửa tay ở máy kia, để nguyên
+                if before == nil, e.u != nil { continue }
                 if e.a != part { var e = e; e.a = part; store.update(e) }
             } else if let gid = saved?.first, fresh.contains(gid) {
                 // Nhóm vừa tải đủ mà không còn khoản này: đã bị xoá
@@ -1451,6 +1456,9 @@ final class House: ObservableObject {
 
     /// Ghi một lần trả. Người trả báo thì chờ người nhận xác nhận; người nhận tự bấm "Đã nhận" thì xong luôn.
     func settle(_ t: HouseTransfer) async {
+        // Bấm hai lần liền: lần sau đi vào khi lần trước chưa ghi xong nên phép kiểm tra "đã ghi rồi" bên dưới chưa thấy gì
+        guard settling.insert(t).inserted else { return }
+        defer { settling.remove(t) }
         // Ai báo thay người nhận (người trả, hoặc người thứ ba ghi "Đã trả" giữa hai người khác) thì chờ người nhận xác nhận, nếu
         // người nhận dùng Payso. Chỉ chính người nhận tự báo, hoặc người nhận chỉ có tên, thì xong luôn
         let status = t.to != me && (current?.usesApp(t.to) ?? true) ? "wait" : "ok"
@@ -1464,7 +1472,8 @@ final class House: ObservableObject {
         // ở app ngân hàng). Ghi thêm thì một lần trả bị tính hai lần, thành ra người nhận lại nợ người trả
         await load(prompt: false)
         if let g = groups.first(where: { $0.id == zone.zoneName }) {
-            let net = Settle.balances(g.spends, g.settles)
+            // Lần trả vừa vuốt xoá (đang chờ xoá thật) không tính, như trên màn hình
+            let net = Settle.balances(g.spends, g.settles.filter { !hidden.contains($0.id) })
             if (net[t.from] ?? 0) >= 0 || (net[t.to] ?? 0) <= 0 {
                 Store.shared.show(L("Lần trả này đã được ghi rồi")); return
             }
@@ -1472,7 +1481,7 @@ final class House: ObservableObject {
         // Ghi nhận đã nhận (status ok) mà trước đó lần trả cùng người, cùng số tiền đã bị báo "chưa nhận được": tiền về muộn, sửa
         // lại chính lần trả đó thành đã nhận thay vì ghi thêm một lần mới (không để lại lần "chưa nhận được" treo ở máy người trả)
         if status == "ok", let g = groups.first(where: { $0.id == zone.zoneName }),
-           let old = g.settles.first(where: { $0.from == t.from && $0.to == t.to && $0.status == "no" && $0.amount == t.amount }),
+           let old = g.settles.first(where: { !hidden.contains($0.id) && $0.from == t.from && $0.to == t.to && $0.status == "no" && $0.amount == t.amount }),
            let r = record(old.id, in: g.id) {
             r["status"] = "ok"
             _ = await run([r], strict: true)
@@ -1730,28 +1739,60 @@ final class House: ObservableObject {
         await subscribe()
     }
 
-    func delete(_ id: String) async {
-        if demo, let i = cur {
+    /// Xoá có Hoàn tác: ẩn ngay, hiện "Đã xoá · Hoàn tác" như khoản chi của mình; hết thanh mà không hoàn tác mới xoá thật
+    /// (cả nhóm thấy mất sau lúc đó). Nhớ nhóm từ lúc vuốt: trong lúc chờ người dùng có thể đã về danh sách nhóm hay đóng bảng.
+    /// Phần của mình trong chi tiêu cá nhân chỉ bỏ khi khoản chung đã xoá được; không xoá được (mất mạng) thì khoản hiện lại
+    func softDelete(_ id: String) {
+        guard let gid = currentID, !hidden.contains(id) else { return }
+        withAnimation(.snappy) { _ = hidden.insert(id) }
+        let token = UUID()
+        deleting[id] = token
+        Store.shared.show(L("Đã xoá")) { [weak self] in
+            self?.deleting[id] = nil
+            withAnimation(.snappy) { _ = self?.hidden.remove(id) }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3.6))
+            guard deleting[id] == token else { return }
+            deleting[id] = nil
+            let ok = await delete(id, in: gid)
+            withAnimation(.snappy) { _ = hidden.remove(id) }
+            if ok { Store.shared.syncGroupShare(id, mine: nil) }
+        }
+    }
+    private var deleting: [String: UUID] = [:]
+
+    /// group nil: nhóm đang mở. Trả về true khi đã xoá trên iCloud
+    @discardableResult
+    func delete(_ id: String, in group: String? = nil) async -> Bool {
+        if demo, let i = group == nil ? cur : groups.firstIndex(where: { $0.id == group }) {
             groups[i].spends.removeAll { $0.id == id }; groups[i].settles.removeAll { $0.id == id }; groups[i].closes.removeAll { $0.id == id }
             groups[i].members.removeAll { $0.id == id }
-            return
+            return true
         }
-        guard let g = current else { return }
+        guard let g = group == nil ? current : groups.first(where: { $0.id == group }) else { return false }
         let gid = g.id, rid = CKRecord.ID(recordName: id, zoneID: g.zone)
         if g.records[rid]?.recordType == "Spend", !g.canEdit(id) {
-            Store.shared.showError(L("Chỉ người thêm khoản này hoặc chủ nhóm mới xoá được.")); return
+            Store.shared.showError(L("Chỉ người thêm khoản này hoặc chủ nhóm mới xoá được.")); return false
         }
         busy = true; defer { busy = false }
         deletedHere.insert(id)
         do {
-            _ = try await container.database(with: g.scope).modifyRecords(saving: [], deleting: [rid])
+            let r = try await container.database(with: g.scope).modifyRecords(saving: [], deleting: [rid])
+            // Kết quả của riêng bản ghi này: lệnh chạy xong mà iCloud vẫn có thể từ chối xoá nó. Đã bị xoá từ trước thì coi như xong
+            if case .failure(let e)? = r.deleteResults[rid], (e as? CKError)?.code != .unknownItem { throw e }
             edits += 1
             // Trong lúc chờ, load() có thể đã xếp lại hoặc thay mảng groups, người dùng có thể đã sang nhóm khác:
             // tìm lại nhóm theo mã, không dùng chỉ số lấy từ trước
-            guard let i = groups.firstIndex(where: { $0.id == gid }) else { return }
+            guard let i = groups.firstIndex(where: { $0.id == gid }) else { return true }
             groups[i].records[rid] = nil
             Self.rebuild(&groups[i])
-        } catch { fail(error) }
+            return true
+        } catch {
+            deletedHere.remove(id)
+            fail(error)
+            return false
+        }
     }
 
     /// Bản ghi của một thành viên / lần trả để sửa rồi lưu (gid = nil: trong nhóm đang mở). Trả về bản sao: lưu hỏng thì bỏ bản sao,
@@ -1768,10 +1809,17 @@ final class House: ObservableObject {
         do { try await save(rs, policy: strict ? .ifServerRecordUnchanged : .changedKeys); return true }
         catch let e as CKError where e.code == .serverRecordChanged || (e.partialErrorsByItemID?.values.contains { ($0 as? CKError)?.code == .serverRecordChanged } ?? false) {
             await load(prompt: false)
-            Store.shared.showError(L("Vừa có người khác sửa mục này. Đã tải bản mới, bạn sửa lại nhé."))
+            Store.shared.showError(Self.changedByOther)
             return false
         }
         catch { fail(error); return false }
+    }
+
+    private static var changedByOther: String { L("Vừa có người khác sửa mục này. Đã tải bản mới, bạn sửa lại nhé.") }
+
+    /// Khoản này trên sổ có còn đúng như bản `e` không (người khác vừa sửa / xoá thì không)
+    func isCurrent(_ e: HouseSpend) -> Bool {
+        current?.spends.first { $0.id == e.id }.map { Self.spendSig($0) == Self.spendSig(e) } ?? false
     }
 
     private func save(_ rs: [CKRecord], policy: CKModifyRecordsOperation.RecordSavePolicy = .changedKeys) async throws {

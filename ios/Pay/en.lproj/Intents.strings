@@ -8,3 +8,4 @@
 "Người bán" = "Merchant";
 "Thẻ tín dụng" = "Credit card";
 "Loại giao dịch" = "Transaction type";
+"Ghi từ ${text}" = "Log from ${text}";

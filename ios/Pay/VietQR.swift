@@ -74,6 +74,20 @@ struct VietQR: Hashable {
             .filter { $0.isLetter || $0.isNumber }
     }
 
+    /// Các tên ngân hàng trong câu kèm vị trí. Thử cụm dài trước: "Bao Viet Bank" là BaoVietBank, không phải VietBank
+    private static func bankHits(_ tokens: [String]) -> [(bin: String, from: Int, to: Int)] {
+        var out: [(bin: String, from: Int, to: Int)] = [], i = 0
+        while i < tokens.count {
+            var hit = false
+            for n in [4, 3, 2, 1] where i + n <= tokens.count {
+                let w = fold(tokens[i..<i + n].joined())
+                if let b = bankWords[w] { out.append((b, i, i + n - 1)); i += n; hit = true; break }
+            }
+            if !hit { i += 1 }
+        }
+        return out
+    }
+
     /// Dòng bạn bè nhắn để chuyển tiền (dán ở màn quét): "MB 0123456789 200k", "STK 1903 4567 8901 Techcombank NGUYEN VAN A".
     /// Cần một số tài khoản (6–19 chữ số liền, cho phép cách nhau bởi dấu cách / chấm / gạch). Ngân hàng nhận theo tên hoặc tên
     /// viết tắt; không rõ thì bin = nil (màn hình hỏi chọn ngân hàng). Số tiền đọc như ô nhập nhanh, nếu có
@@ -82,38 +96,65 @@ struct VietQR: Hashable {
         guard !t.isEmpty, t.count <= 300, !t.hasPrefix("000201") else { return nil }
         // Số tài khoản: một nhóm 6–19 chữ số ("0123456789", "107-8765-4321"), hoặc vài nhóm ngắn (≤ 5 chữ số) liền nhau cách bởi
         // dấu cách ("1903 4567 8901"). Không gộp số dài với số đứng sau: "0123456789 200k", "0987654321 1tr2" là STK + số tiền
-        let tokens = t.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ",:;()")) }
+        // "STK:0123456789", "NH:Vietcombank", "Momo/ZaloPay", "Vietcombank-CN" viết liền: tách ra
+        let spaced = t.replacingOccurrences(of: #"(?<=\p{L})[:/\-](?=[\p{L}\d])"#, with: " ", options: .regularExpression)
+        let tokens = spaced.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ",:;()")) }
         func digitsOnly(_ w: String) -> String? {
             guard let f = w.first, f.isNumber, w.allSatisfy({ $0.isNumber || $0 == "-" || $0 == "." }) else { return nil }
             // Kiểu tiền "1.500.000" không phải số tài khoản
             if w.wholeMatch(of: #/[0-9]{1,3}(?:\.[0-9]{3})+/#) != nil { return nil }
             return w.filter(\.isNumber)
         }
-        var cands: [(acct: String, from: Int, to: Int)] = [], run = "", runStart = 0
+        // Chữ sau dãy số có phải đơn vị tiền không. So đúng dấu: "Ngân hàng" không phải "ngàn"; không dấu thì "ngan hang" cũng vậy
+        func unitAt(_ i: Int, _ units: Set<String>) -> Bool {
+            guard tokens.indices.contains(i) else { return false }
+            let w = tokens[i].lowercased().precomposedStringWithCanonicalMapping
+            if w == "ngan", i + 1 < tokens.count, fold(tokens[i + 1]) == "hang" { return false }
+            return units.contains(w)
+        }
+        let thousands: Set<String> = ["k", "nghìn", "nghin", "ngàn", "ngan", "tr", "triệu", "trieu", "củ"]
+        let anyUnit = thousands.union(["đ", "d", "₫", "đồng", "vnd", "vnđ"])
+        var cands: [(acct: String, from: Int, to: Int)] = [], run: [String] = [], runStart = 0
+        func closeRun(before i: Int) {
+            // Nhóm cuối mà theo sau là đơn vị tiền ("1903 4567 8901 200 nghìn") là số tiền, không thuộc số tài khoản
+            if run.count > 1, run.last!.count <= 3, unitAt(i, thousands) { run.removeLast() }
+            let acct = run.joined()
+            if (6...19).contains(acct.count) { cands.append((acct, runStart, runStart + run.count - 1)) }
+            run = []
+        }
         for (i, w) in tokens.enumerated() {
             let d = digitsOnly(w)
             if let d, d.count <= 5 {
                 if run.isEmpty { runStart = i }
-                run += d
+                run.append(d)
                 continue
             }
-            if (6...19).contains(run.count) { cands.append((run, runStart, i - 1)) }
-            run = ""
-            if let d, (6...19).contains(d.count) { cands.append((d, i, i)) }
+            closeRun(before: i)
+            if let d, (6...19).contains(d.count), !(d.hasSuffix("000") && !d.hasPrefix("0") && unitAt(i + 1, anyUnit)) { cands.append((d, i, i)) }
         }
-        if (6...19).contains(run.count) { cands.append((run, runStart, tokens.count - 1)) }
-        guard let pick = cands.max(by: { $0.acct.count < $1.acct.count }) else { return nil }
+        closeRun(before: tokens.count)
+        // Nhiều dãy số: dãy đứng ngay sau "STK" / tên ngân hàng là số tài khoản, sau "SĐT" / "Zalo" là số điện thoại; còn lại lấy dãy dài hơn
+        let banks = bankHits(tokens)
+        func score(_ c: (acct: String, from: Int, to: Int)) -> Int {
+            let before = c.from > 0 ? fold(tokens[c.from - 1]) : "", before2 = c.from > 1 ? fold(tokens[c.from - 2]) + before : ""
+            var s = c.acct.count
+            if ["stk", "tk", "sotk", "taikhoan", "account", "acc"].contains(where: { before == $0 || before2.hasSuffix($0) }) { s += 100 }
+            if ["sdt", "dt", "zalo", "phone", "tel", "lh", "goi", "dienthoai", "lienhe", "hotline"].contains(where: { before == $0 || before2.hasSuffix($0) }) { s -= 100 }
+            if banks.contains(where: { $0.to == c.from - 1 }) { s += 60 } else if banks.contains(where: { $0.from == c.to + 1 }) { s += 50 }
+            return s
+        }
+        guard let pick = cands.max(by: { score($0) < score($1) }) else { return nil }
         let acct = pick.acct
-        let rest = (tokens[..<pick.from] + tokens[(pick.to + 1)...]).joined(separator: " ")
-        // Ngân hàng: từng chữ, rồi từng cặp chữ liền nhau ("MB Bank", "Viet in")
-        let words = rest.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        var bin: String?
-        for (i, w) in words.enumerated() {
-            if let b = bankWords[fold(w)] { bin = b; break }
-            if i + 1 < words.count, let b = bankWords[fold(w + words[i + 1])] { bin = b; break }
-        }
-        // Số tiền: bỏ tên ngân hàng và các chữ STK / số tài khoản rồi đọc như ô nhập nhanh
-        let amount = QuickParse.expense(rest)?.amount
+        // Ngân hàng gần số tài khoản nhất; bằng nhau thì lấy tên đứng trước
+        func gap(_ b: (bin: String, from: Int, to: Int)) -> Int { b.to < pick.from ? (pick.from - b.to) * 2 : (b.from - pick.to) * 2 + 1 }
+        let bin = banks.filter { $0.to < pick.from || $0.from > pick.to }.min { gap($0) < gap($1) }?.bin
+        // Số tiền: đọc như ô nhập nhanh trên phần còn lại, bỏ cả các dãy số khác (số điện thoại, tài khoản thứ hai) trừ dãy tròn nghìn
+        // kiểu "200000"
+        var skip = Set(pick.from...pick.to)
+        for c in cands where !(c.from == c.to && c.acct.count <= 9 && !c.acct.hasPrefix("0") && c.acct.hasSuffix("000")) { skip.formUnion(c.from...c.to) }
+        let rest = tokens.indices.filter { !skip.contains($0) }.map { tokens[$0] }.joined(separator: " ")
+        // Số trơn dưới 1.000 không có đơn vị ("2 ly cafe") không phải số tiền chuyển khoản
+        let amount = QuickParse.expense(rest).flatMap { $0.amount >= 1000 ? $0.amount : nil }
         let raw = "paste:\(bin ?? "?"):\(acct):\(amount ?? 0)"
         return VietQR(raw: raw, bin: bin, acct: acct, amount: amount, name: "", purpose: "")
     }

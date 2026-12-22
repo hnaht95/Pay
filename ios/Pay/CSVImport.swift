@@ -35,7 +35,10 @@ struct CSVImport {
         // Không có cột thu / chi: số âm là chi, số dương là thu — chỉ khi file có cả âm lẫn dương (Money Lover);
         // toàn số dương thì đều là khoản chi
         let body = rows.dropFirst().filter { $0.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
-        let signed = cols.kind == nil && cols.amount != nil
+        // Cột "Loại" không có chữ Thu / Chi nào ("Ăn uống", "Lương") thì đó là cột danh mục
+        let kindIsCategory = cols.kind != nil && cols.category == nil && !body.contains { kind(cols.value($0, cols.kind)) != nil }
+        let kindCol = kindIsCategory ? nil : cols.kind, catCol = kindIsCategory ? cols.kind : cols.category
+        let signed = kindCol == nil && cols.amount != nil
             && body.contains { (amount(cols.value($0, cols.amount)) ?? 0) < 0 }
             && body.contains { (amount(cols.value($0, cols.amount)) ?? 0) > 0 }
 
@@ -53,28 +56,28 @@ struct CSVImport {
             // Số tiền và thu / chi
             var value: Int?, income = false
             // Khoản chi bằng thẻ tín dụng (file xuất từ Payso ghi ở cột Loại): giữ dấu thẻ tín dụng
-            let credit = isCredit(cols.value(row, cols.kind))
+            let credit = isCredit(cols.value(row, kindCol))
+            let catName = cols.value(row, catCol).trimmingCharacters(in: .whitespaces)
             if let raw = amount(cols.value(row, cols.amount)) {
                 value = abs(raw)
-                if let k = kind(cols.value(row, cols.kind)) {
+                if let k = kind(cols.value(row, kindCol)) {
                     if k == .skip { bad += 1; continue }
                     income = k == .income
                 } else {
-                    income = signed && raw > 0
+                    income = signed ? raw > 0 : isIncomeName(catName)
                 }
             } else {
                 // Hai cột riêng: tiền vào / tiền ra (YNAB Inflow / Outflow)
                 let i = amount(cols.value(row, cols.inflow)).map(abs) ?? 0, o = amount(cols.value(row, cols.outflow)).map(abs) ?? 0
                 if i > 0 { value = i; income = true } else if o > 0 { value = o }
             }
-            guard let a = value, a > 0 else { bad += 1; continue }
+            guard let a = value, a > 0, a <= maxAmount else { bad += 1; continue }
             let note = cols.value(row, cols.note).trimmingCharacters(in: .whitespaces)
-            let catName = cols.value(row, cols.category).trimmingCharacters(in: .whitespaces)
-            let k = key(date, a, note, income)
-            if seen.contains(k) { dup += 1; continue }
             let c = category(catName, note: note, income: income, store: store)
             // Ghi chú trống: lấy tên danh mục trong file làm ghi chú (danh mục lạ không mất thông tin)
             let n = note.isEmpty && !catName.isEmpty && strip(Category.get(c).name) != strip(catName) ? catName : note
+            // So cả ghi chú trong file lẫn ghi chú sẽ lưu: dòng không ghi chú đã nhập lần trước nằm trong app với tên danh mục
+            if seen.contains(key(date, a, note, income)) || seen.contains(key(date, a, n, income)) { dup += 1; continue }
             let t = date.timeIntervalSince1970 * 1000
             out.append(Expense(id: UUID().uuidString, t: t, a: a, n: n.isEmpty ? nil : n, c: c, acct: nil, u: now, cr: credit && !income ? true : nil))
         }
@@ -122,6 +125,16 @@ struct CSVImport {
 
     // MARK: Ô dữ liệu
 
+    /// Số tiền lớn nhất còn nhận (12 chữ số, như màn nhập): dài hơn là mã giao dịch / số tài khoản lọt vào cột số tiền
+    static let maxAmount = 999_999_999_999
+
+    /// File không ghi thu / chi mà danh mục nói rõ là tiền vào ("Lương", "Salary", "Thu nhập khác")
+    static func isIncomeName(_ s: String) -> Bool {
+        let k = strip(s).trimmingCharacters(in: .whitespaces)
+        // Khớp cả tên: "Lương thực", "Lương giúp việc", "Thưởng thức ẩm thực" là khoản chi
+        return k.range(of: #"^(?:tien )?(?:luong|thuong|thu nhap|salary|wages?|income|bonus|paycheck)(?: (?:thang(?: \d+)?|hang thang|cung|co ban|chinh|phu|khac|them|tet|cuoi nam|kpi|du an|cong ty|va thuong|thuong))?$"#, options: .regularExpression) != nil
+    }
+
     enum Kind { case income, spend, skip }
 
     /// "Thu" / "Income" / "Vào" là khoản thu; "Chi" / "Expense" là khoản chi; "Điều chỉnh" / "Transfer" bỏ qua
@@ -146,9 +159,11 @@ struct CSVImport {
     static func amount(_ s: String) -> Int? {
         var t = s.lowercased().trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return nil }
-        let negative = t.hasPrefix("-") || t.hasPrefix("−") || (t.hasPrefix("(") && t.hasSuffix(")"))
+        // Dấu trừ đứng trước số (cả sau ký hiệu tiền "VND -50,000") hoặc ở cuối "50.000-"
+        let negative = t.range(of: #"^\D*[-−]|[-−]$"#, options: .regularExpression) != nil || (t.hasPrefix("(") && t.hasSuffix(")"))
+        t = String(strip(t).drop { "-−+ ".contains($0) })
         // Viết tắt kiểu nói: 35k, 1tr2
-        if t.range(of: #"^[\d.,]+\s*(k|tr|trieu|m)\s*\d*$"#, options: .regularExpression) != nil, let q = QuickParse.expense(t) {
+        if t.range(of: #"^[\d.,]+\s*(k|nghin|ngan|tr|trieu|cu|m)\s*\d*$"#, options: .regularExpression) != nil, let q = QuickParse.expense(t) {
             return negative ? -q.amount : q.amount
         }
         t = String(t.filter { $0.isNumber || $0 == "." || $0 == "," })
@@ -209,7 +224,7 @@ struct CSVImport {
     /// Tự nhận dấu ngăn: phẩy, chấm phẩy (Excel bản tiếng Việt) hoặc tab
     static func parse(_ raw: String) -> [[String]] {
         let text = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
-        let firstLine = text.prefix { $0 != "\n" && $0 != "\r" }
+        let firstLine = text.prefix { !$0.isNewline }   // "\r\n" của Windows là một ký tự
         let sep: Character = [";", "\t", ","].max { a, b in firstLine.filter { $0 == a }.count < firstLine.filter { $0 == b }.count } ?? ","
         var rows: [[String]] = [], row: [String] = [], cell = "", quoted = false
         var it = text.makeIterator()

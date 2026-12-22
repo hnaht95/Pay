@@ -34,6 +34,13 @@ final class AppLock: ObservableObject {
     /// Máy có đặt mật mã (điều kiện tối thiểu để khoá)
     static var available: Bool { LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) }
 
+    /// Máy chắc chắn không đặt mật mã (chỉ đúng lỗi này; lỗi khác như bị khoá tạm thì vẫn giữ khoá)
+    static func noPasscode() -> Bool {
+        var err: NSError?
+        guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return false }
+        return err?.domain == LAErrorDomain && err?.code == LAError.passcodeNotSet.rawValue
+    }
+
     /// Mở app lần đầu: khoá luôn
     func launch() {
         #if DEBUG
@@ -67,8 +74,16 @@ final class AppLock: ObservableObject {
     /// Hỏi Face ID. Thành công thì bỏ màn khoá; huỷ thì giữ màn khoá với nút Mở khoá
     func unlock() async {
         guard !authenticating else { return }
+        show()   // mở app nguội: launch() có thể chạy trước khi có cửa sổ để che
         authenticating = true
         defer { authenticating = false }
+        // Máy đã tắt mật mã: iOS không hỏi được gì nữa, giữ khoá thì chủ máy không bao giờ vào lại được. Tắt mật mã iPhone phải nhập
+        // chính mật mã đó, nên người làm được việc này là chủ máy: tắt khoá Payso và báo
+        if Self.noPasscode() {
+            disable()
+            Store.shared.showError(L("iPhone đã tắt mật mã nên khoá Payso cũng tắt. Đặt lại mật mã rồi bật lại trong Cài đặt."))
+            return
+        }
         let ok = (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: L("Mở khoá Payso"))) ?? false
         failed = !ok
         if ok { needsAuth = false; hide() }

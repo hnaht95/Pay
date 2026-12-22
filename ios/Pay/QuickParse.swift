@@ -11,6 +11,10 @@ enum QuickParse {
             if let extra = m.3 { v += Double("0." + extra) ?? 0 }
             return whole(v * 1e6)
         }
+        // "1.500k" là 1.500 nghìn (nhóm đủ ba chữ số), không phải 1,5 nghìn
+        if let m = s.wholeMatch(of: #/([0-9]{1,3}(?:[.,][0-9]{3})+)(k|nghin|ngan|ng|n)/#) {
+            return Double(m.1.filter(\.isNumber)).flatMap { whole($0 * 1e3) }
+        }
         if let m = s.wholeMatch(of: #/([0-9]+(?:[.,][0-9]+)?)(k|nghin|ngan|ng|n)/#) {
             return Double(m.1.replacingOccurrences(of: ",", with: ".")).flatMap { whole($0 * 1e3) }
         }
@@ -33,13 +37,19 @@ enum QuickParse {
 
     /// "35k cafe sáng" -> (35000, "cafe sáng"); bỏ chữ "đồng" Siri hay thêm vào. Không thấy số tiền thì nil.
     static func expense(_ text: String) -> (amount: Int, note: String)? {
-        let re = #/(?i)(^|\s)([0-9]+(?:[.,][0-9]+)*)\s*(k|tr|triệu|trieu|củ|cu|m|nghìn|ngàn|nghin|ngan)?([0-9]+)?(?:\s*(?:đồng|dong|vnđ|vnd|đ))?(?![\p{L}\d])/#
-        guard let m = text.firstMatch(of: re),
+        let re = #/(?i)(^|\s)([0-9]+(?:[.,][0-9]+)*)(?:\s*(k|tr|triệu|trieu|củ|cu|m|nghìn|ngàn|nghin|ngan)([0-9]+)?)?(?:\s*(?:đồng|dong|vnđ|vnd|đ))?(?![\p{L}\d])/#
+        // Nhiều số trong câu: số có đơn vị hoặc có dấu phân cách hàng nghìn mới là tiền ("2 ly cafe 70k"), không có thì số đầu tiên
+        // Dãy dài bắt đầu bằng 0 là số điện thoại / số tài khoản
+        let all = text.matches(of: re).filter { !isPhone(String($0.2)) }
+        guard let m = all.first(where: { $0.3 != nil || $0.2.wholeMatch(of: #/[0-9]{1,3}(?:[.,][0-9]{3})+/#) != nil })
+                ?? all.first(where: { (Double($0.2) ?? 0) >= 1000 }) ?? all.first,
               let a = amount(String(m.2) + String(m.3 ?? "") + String(m.4 ?? "")), a > 0 else { return nil }
         let note = (text[..<m.range.lowerBound] + " " + text[m.range.upperBound...])
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return (a, note)
     }
+
+    private static func isPhone(_ s: String) -> Bool { s.count >= 8 && s.hasPrefix("0") && s.allSatisfy { $0.isASCII && $0.isNumber } }
 
     // MARK: Giọng nói
 
@@ -59,8 +69,11 @@ enum QuickParse {
         // Siri luôn viết có dấu, nên so khớp theo chữ có dấu để chữ thường không bị hiểu là số:
         // "tháng sau" ≠ sáu, "máy bay" ≠ bảy, "tôi/tối" ≠ tỷ, "làm" ≠ lăm. Câu gõ không dấu mới so theo chữ không dấu.
         let accented = text.lowercased() != strip(text)
-        let toks = words.map { w in
-            tok(w.lowercased().precomposedStringWithCanonicalMapping.trimmingCharacters(in: .punctuationCharacters), accented: accented)
+        let clean = words.map { $0.lowercased().precomposedStringWithCanonicalMapping.trimmingCharacters(in: .punctuationCharacters) }
+        let toks = clean.indices.map { i -> Tok? in
+            // "3 củ tỏi", "2 củ khoai": củ là chữ đếm, không phải triệu
+            if ["củ", "cu"].contains(clean[i]), i + 1 < clean.count, roots.contains(strip(clean[i + 1])) { return nil }
+            return isPhone(clean[i]) ? nil : tok(clean[i], accented: accented)
         }
 
         // Tìm các cụm số liền nhau; chọn cụm "chắc chắn" nhất (có đơn vị / hàng chục trăm / số ≥ 10), rồi lớn nhất
@@ -70,6 +83,8 @@ enum QuickParse {
             guard let t = toks[i], t.canStart else { i += 1; continue }
             var j = i + 1
             while j < toks.count, let u = toks[j], !breaks(toks[j - 1]!, u) {
+                if j == i + 1, isName(t, words, at: i) { break }
+                if j > i + 1 || !t.isScale, countsThings(toks, clean, at: j, accented: accented) { break }
                 j += 1
                 if case .end = u { break }
             }
@@ -101,6 +116,7 @@ enum QuickParse {
             default: false
             }
         }
+        var isScale: Bool { if case .scale = self { true } else { false } }
         var isStrong: Bool {
             switch self {
             case .scale, .full, .hundreds, .tens: true
@@ -160,6 +176,7 @@ enum QuickParse {
             if !aWord && x >= 1000 && y < 10 && x.truncatingRemainder(dividingBy: impliedScale(x)) == 0 { return false }   // Siri: "1.000.000 2"
             return true
         case (.num, .full): return true                        // "ba 35k"
+        case let (.num(x, false, _), .tens): return x >= 10     // "Iphone 15 mười lăm triệu"
         case (.full, .num): return true                        // "50k 2 ly cafe": số lượng sau số tiền không cộng vào số tiền
         default: return false
         }
@@ -170,8 +187,59 @@ enum QuickParse {
         guard run.count == 1 else { return false }
         switch run[0] {
         case .num(_, true, _), .halfPrefix: return true
+        case .scale: return true                               // "tỷ giá", "anh Triệu", "cong ty"
         default: return false
         }
+    }
+
+    /// "Triệu" / "tỷ" là tên người hay chữ thường ("anh Triệu 500k", "cong ty 2 trieu"), không phải "một triệu": đứng sau chữ xưng hô,
+    /// hoặc viết hoa giữa câu. "lương triệu rưỡi", "triệu hai" vẫn là số
+    private static func isName(_ t: Tok, _ words: [String], at i: Int) -> Bool {
+        guard t.isScale, i > 0 else { return false }
+        let titles: Set<String> = ["anh", "chi", "em", "co", "chu", "bac", "ong", "ba", "ban", "cau", "thay", "be", "cong", "di", "duong"]
+        return words[i].first?.isUppercase == true || titles.contains(strip(words[i - 1]))
+    }
+
+    private static let roots: Set<String> = ["toi", "hanh", "khoai", "cai", "gung", "nghe", "sam", "san", "rieng", "den", "dau", "ca", "su", "sen"]
+
+    /// Chữ đếm đồ vật, người, thời gian: số đứng ngay trước nó là số lượng. Chỉ gồm chữ ít khi mở đầu ghi chú: "1 triệu 5 vé máy bay",
+    /// "1 triệu 5 phòng trọ", "2 triệu 3 xe máy" là 1,5 / 2,3 triệu
+    private static let counters: Set<String> = [
+        "người", "ly", "phần", "suất", "hộp", "chai", "lon", "kg", "cân", "lít", "tô", "bát", "đĩa", "dĩa", "cốc", "tách",
+        "gói", "bịch", "thùng", "trái", "quả", "miếng", "viên", "vỉ", "tháng", "tuần", "đêm", "lần",
+    ]
+    /// Chỉ là số lượng sau "nghìn" ("35 nghìn 2 cái bánh"); sau "triệu" thì "một triệu hai cái áo" là 1,2 triệu
+    private static let smallCounters: Set<String> = ["cái", "chiếc", "con", "ổ", "cuốn", "quyển", "bó", "vé", "ký", "kí", "món", "đứa", "củ"]
+    private static let plainCounters: Set<String> = Set(counters.map { strip($0) }).subtracting(["to", "tach", "trai"])
+
+    /// Số ở vị trí j đứng sau một số tiền đã đủ đơn vị và đứng trước chữ đếm thì là số lượng: "1 triệu 5 người", "35 nghìn 2 ly",
+    /// "2 triệu 3 tháng", "một triệu hai mươi người". Số hàng trăm ("3 triệu 500 ...") luôn là tiền; "tháng này", "tháng 11" là thời gian
+    private static func countsThings(_ toks: [Tok?], _ words: [String], at j: Int, accented: Bool) -> Bool {
+        guard let prev = toks[j - 1], case .num = toks[j] else { return false }
+        var big = false
+        switch prev {
+        case .scale(let s, _): big = s >= 1e6
+        case .full(let v): big = v >= 1e6
+        case .num(let v, _, _) where v >= 1000: big = v >= 1e6
+        default: return false
+        }
+        var k = j
+        loop: while k < toks.count, let t = toks[k] {
+            switch t {
+            case .num(let v, _, _): if v >= 100 { return false }; k += 1
+            case .tens, .linh: k += 1
+            default: break loop
+            }
+        }
+        guard k < words.count else { return false }
+        let w = words[k]
+        guard accented ? counters.contains(w) || (!big && smallCounters.contains(w)) : plainCounters.contains(w) else { return false }
+        if strip(w) == "nguoi", k + 1 < words.count, strip(words[k + 1]) == "yeu" { return false }
+        if ["thang", "tuan", "dem", "lan"].contains(strip(w)), k + 1 < words.count {
+            let next = strip(words[k + 1])
+            if ["nay", "truoc", "sau", "roi", "qua", "gieng", "chap", "toi"].contains(next) || toks[k + 1] != nil { return false }
+        }
+        return true
     }
 
     /// Siri hiểu "mười triệu hai" theo nghĩa đen và viết "10.000.002". Số tròn triệu/nghìn cộng 1–9 đồng
@@ -194,6 +262,8 @@ enum QuickParse {
         var total = 0.0, group = 0.0, lastScale = 0.0
         var pending: Double?
         var pendingAfter = Last.none, last = Last.none
+        /// Hai chữ số nói tắt ngay sau đơn vị: "một triệu hai lăm" = 1,25 triệu
+        var shortPair = false
 
         // "hai trăm năm" = 250 (nói tắt), "hai trăm linh năm" = 205
         func flush() -> Double {
@@ -206,6 +276,7 @@ enum QuickParse {
             case .num(let v, _, _):
                 if let p = pending, last == .num, p < 10, v < 10, pendingAfter != .hundreds, pendingAfter != .linh {
                     group += p * 10 + v          // "ba lăm" = 35
+                    shortPair = lastScale > 0 && pendingAfter == .scale
                     pending = nil; last = .none  // không phải .tens: "ba lăm rưỡi" là 35,5 chứ không phải "chục rưỡi" (+5)
                 } else if let p = pending, last == .num, p >= 1000, v < 10, p.truncatingRemainder(dividingBy: impliedScale(p)) == 0 {
                     // Siri hay viết "1 triệu 2" thành "1.000.000 2": số tròn nghìn/triệu + một chữ số = nói tắt
@@ -227,7 +298,7 @@ enum QuickParse {
             case .scale(let s, _):
                 let g = flush()
                 total += (g == 0 ? 1 : g) * s
-                group = 0; pending = nil; last = .scale; lastScale = s
+                group = 0; pending = nil; last = .scale; lastScale = s; shortPair = false
             case .half:
                 // rưỡi = nửa đơn vị đứng ngay trước: triệu rưỡi, trăm rưỡi, chục rưỡi
                 if last == .scale { total += lastScale / 2 }
@@ -257,6 +328,7 @@ enum QuickParse {
         if lastScale > 0 {
             if let p = pending, pendingAfter == .scale, group == 0, p < 10 { return total + p * lastScale / 10 }
             let rem = flush()
+            if shortPair, rem > 10, rem < 100 { return total + rem * lastScale / 100 }
             // "ba trăm nghìn hai chục": phần chục tròn sau "nghìn" là hai chục nghìn (320.000), không phải 20 đồng
             if lastScale == 1e3, rem >= 10, rem < 100, rem.truncatingRemainder(dividingBy: 10) == 0 { return total + rem * 1e3 }
             if rem > 0 && rem < 1000 { return total + rem * max(lastScale / 1000, 1) }
@@ -516,6 +588,29 @@ extension QuickParse {
                   let days = cal.range(of: .day, in: .month, for: base) else { return nil }
             return cal.date(byAdding: .day, value: min(d, days.count) - cal.component(.day, from: base), to: base)
         }
+        /// Ngày d tháng m: lần gần nhất đã qua (tháng còn ở phía trước thì là năm ngoái)
+        func dayMonth(_ d: Int, _ m: Int) -> Date? {
+            let c = cal.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+            if d == c.day, m == c.month { return nil }
+            let year = (m, d) > (c.month!, c.day!) ? c.year! - 1 : c.year!
+            guard let first = cal.date(from: DateComponents(year: year, month: m, day: 1, hour: c.hour, minute: c.minute)),
+                  let days = cal.range(of: .day, in: .month, for: first) else { return nil }
+            return cal.date(byAdding: .day, value: min(d, days.count) - 1, to: first)
+        }
+        /// Tháng nói sau ngày: "ngày 5 tháng 10", "ngày 5 tháng mười", "ngày 5 tháng này / trước". i là vị trí chữ "tháng".
+        /// Trả về vị trí chữ cuối và ngày
+        func monthAfter(_ d: Int, at i: Int) -> (hi: Int, date: Date?)? {
+            guard eq(i, "tháng"), n.indices.contains(i + 1) else { return nil }
+            let names = ["một": 1, "giêng": 1, "hai": 2, "ba": 3, "tư": 4, "bốn": 4, "năm": 5, "sáu": 6, "bảy": 7, "tám": 8, "chín": 9, "mười": 10, "chạp": 12]
+            let cur = cal.component(.month, from: now)
+            if eq(i + 1, "này") { return (i + 1, d > cal.component(.day, from: now) ? nil : dayMonth(d, cur)) }
+            if eq(i + 1, "trước") || eq(i + 1, "rồi") { return (i + 1, dayMonth(d, cur == 1 ? 12 : cur - 1)) }
+            if eq(i + 1, "mười"), eq(i + 2, "một") || eq(i + 2, "hai"), !continuesNumber(i + 3, 12, word: true) { return (i + 2, dayMonth(d, eq(i + 2, "một") ? 11 : 12)) }
+            guard let m = Int(n[i + 1]) ?? names.first(where: { eq(i + 1, $0.key) })?.value, (1...12).contains(m) else { return nil }
+            // "tháng mười nghìn"? Số còn nối tiếp thành số tiền thì không phải tháng
+            guard !continuesNumber(i + 2, Double(m), word: Int(n[i + 1]) == nil) else { return nil }
+            return (i + 1, dayMonth(d, m))
+        }
         func dayNumber(_ i: Int) -> Int? {
             guard n.indices.contains(i), !drop.contains(i), n[i].allSatisfy({ $0.isASCII && $0.isNumber }), let d = Int(n[i]),
                   (1...31).contains(d), !continuesNumber(i + 1, Double(d), word: false) else { return nil }
@@ -558,9 +653,11 @@ extension QuickParse {
                 if eq(i + 1, "qua") { found = (i, i + 1, ago(1)) }
                 else if eq(i + 1, "kia") { found = (i, i + 1, ago(2)) }
                 else if eq(i + 1, "nay") { found = (i, i + 1, nil) }
-                else if let d = dayNumber(i + 1) { found = (i, i + 1, day(d)) }
+                else if let d = dayNumber(i + 1) {
+                    if let m = monthAfter(d, at: i + 2) { found = (i, m.hi, m.date) } else { found = (i, i + 1, day(d)) }
+                }
             } else if eq(i, "ngày"), let d = dayNumber(i + 1) {
-                found = (i, i + 1, day(d))
+                if let m = monthAfter(d, at: i + 2) { found = (i, m.hi, m.date) } else { found = (i, i + 1, day(d)) }
             } else if eq(i, "thứ"), n.indices.contains(i + 1), !drop.contains(i + 1), !ordinals.contains(where: { eq(i - 1, $0) }) {
                 // "thứ hai" chỉ khi có dấu ("thu hai trieu" là thu hai triệu); "thứ 2" / "thu 2" thì nhận cả
                 let w = n[i + 1]

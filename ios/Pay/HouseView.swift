@@ -64,8 +64,6 @@ struct HouseView: View {
     @State private var creating = false
     @State private var showArchived = false
     @State private var menu: AppMenuSpec?
-    /// Khoản / lần trả vừa vuốt xoá: ẩn ngay trên máy, chờ hết thanh Hoàn tác (3,5 giây) mới xoá thật trên iCloud
-    @State private var hidden: Set<String> = []
     /// Các đợt đã chốt đang mở rộng (mã mốc chốt)
     @State private var openCloses: Set<String> = []
     @State private var confirmClose = false
@@ -593,7 +591,7 @@ struct HouseView: View {
 
     @ViewBuilder private var ready: some View {
         // Khoản / lần trả vừa vuốt xoá (còn chờ Hoàn tác) không tính nữa: số dư đổi ngay theo, không chờ 3,6 giây
-        let net = Settle.balances(house.spends.filter { !hidden.contains($0.id) }, house.settles.filter { !hidden.contains($0.id) })
+        let net = Settle.balances(house.spends.filter { !house.hidden.contains($0.id) }, house.settles.filter { !house.hidden.contains($0.id) })
         let transfers = Settle.transfers(net)
         let me = house.me ?? ""
         let mine = net[me] ?? 0
@@ -791,7 +789,7 @@ struct HouseView: View {
 
                 if !house.settles.isEmpty {
                     Text(L("Lịch sử trả tiền")).font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 10)
-                    SwipeCards(items: house.settles.filter { !hidden.contains($0.id) }.sorted { $0.date > $1.date }) { settleRow($0) }
+                    SwipeCards(items: house.settles.filter { !house.hidden.contains($0.id) }.sorted { $0.date > $1.date }) { settleRow($0) }
                 }
             }
         }
@@ -894,7 +892,7 @@ struct HouseView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     }
                     if expanded {
-                        SwipeCards(items: items.filter { !hidden.contains($0.id) }.sorted { $0.date > $1.date }) { spendRow($0) }
+                        SwipeCards(items: items.filter { !house.hidden.contains($0.id) }.sorted { $0.date > $1.date }) { spendRow($0) }
                     }
                 }
                 .padding(.top, 10)
@@ -931,7 +929,7 @@ struct HouseView: View {
                 .frame(maxWidth: .infinity).padding(24)
                 .background(Palette.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
-        SwipeCards(items: openSpends.filter { !hidden.contains($0.id) }.sorted { $0.date > $1.date }) { spendRow($0) }
+        SwipeCards(items: openSpends.filter { !house.hidden.contains($0.id) }.sorted { $0.date > $1.date }) { spendRow($0) }
     }
 
     private func spendRow(_ e: HouseSpend) -> some View {
@@ -965,7 +963,7 @@ struct HouseView: View {
         }
         // Vuốt xoá có sẵn của iOS, giống hệt Gần đây ở trang chủ (cùng nút tròn đỏ, rung, hàng trượt ra mép màn)
         // Khoản người khác thêm (mình không phải chủ nhóm): không vuốt xoá được
-        .expenseSwipe(if: can, delete: { softDelete(e.id) })
+        .expenseSwipe(if: can, delete: { house.softDelete(e.id) })
     }
 
     /// Ai thêm khoản này (tên thành viên gắn với Apple ID đã tạo nó)
@@ -989,23 +987,9 @@ struct HouseView: View {
                                    + (house.current?.canEdit(e.id) ?? true
                                    ? [AppMenuItem(icon: "pencil", title: L("Sửa khoản này"), subtitle: L("Cả nhóm sẽ được báo")) { editingSpend = e },
                                       AppMenuItem(icon: "trash.fill", title: L("Xoá khoản này"), subtitle: L("Cả nhóm sẽ không thấy khoản này nữa"), danger: true) {
-                                          softDelete(e.id)
+                                          house.softDelete(e.id)
                                       }]
                                    : [AppMenuItem(icon: "lock.fill", title: L("Không sửa được"), subtitle: L("Chỉ người thêm khoản này hoặc chủ nhóm mới sửa được")) {}]))
-    }
-
-    /// Xoá có Hoàn tác: ẩn ngay, hiện "Đã xoá · Hoàn tác" như khoản chi của mình; hết thanh mà không hoàn tác mới xoá thật
-    /// (cả nhóm thấy mất sau lúc đó)
-    private func softDelete(_ id: String) {
-        withAnimation(.snappy) { _ = hidden.insert(id) }
-        store.show(L("Đã xoá")) { withAnimation(.snappy) { _ = hidden.remove(id) } }
-        Task {
-            try? await Task.sleep(for: .seconds(3.6))
-            guard hidden.contains(id) else { return }
-            await house.delete(id)
-            hidden.remove(id)
-            store.syncGroupShare(id, mine: nil)   // xoá khoản chung: bỏ luôn phần của mình đã ghi vào chi tiêu cá nhân (nếu có)
-        }
     }
 
     private func settleRow(_ s: HouseSettle) -> some View {
@@ -1038,7 +1022,7 @@ struct HouseView: View {
         }
         // Người khác báo đã chuyển cho mình, đang chờ: chạm để xác nhận đã nhận hay chưa
         // Không xoá được vẫn phải qua expenseSwipe: nó bỏ nền trắng, đường kẻ và lề mặc định của hàng List
-        .expenseSwipe(if: canDelete(s)) { softDelete(s.id) }
+        .expenseSwipe(if: canDelete(s)) { house.softDelete(s.id) }
     }
 
     /// Xoá được lần trả: người trả hoặc người nhận (hai người chỉ có tên thì ai cũng được), và lần trả chưa nằm trong đợt đã chốt.
@@ -1055,7 +1039,7 @@ struct HouseView: View {
                                 .frame(width: 56, height: 56).background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 18, style: .continuous))),
                                title: L("%@ chuyển %@", from, to) + " · \(fmt(s.amount))", subtitle: "\(note) · \(day(s.date))",
                                items: canDelete(s) ? [AppMenuItem(icon: "trash.fill", title: L("Xoá lần trả này"), subtitle: L("Số nợ sẽ tính lại như chưa trả"), danger: true) {
-                                   softDelete(s.id)
+                                   house.softDelete(s.id)
                                }] : [])
     }
 
@@ -1228,7 +1212,8 @@ struct HouseView: View {
                     pill(L("Bỏ"), primary: false) { Task { await house.delete(s.id) } }
                     pill(L("Chuyển lại"), primary: true) {
                         Task {
-                            await house.delete(s.id)
+                            // Chưa xoá được lần cũ (mất mạng) thì thôi, kẻo thành hai lần trả
+                            guard await house.delete(s.id) else { return }
                             let t = HouseTransfer(from: s.from, to: s.to, amount: s.amount)
                             if house.members.first(where: { $0.id == s.to })?.hasBank != true { paying = t }
                             else if bankChosen { await house.payNow(t, app: store.bankApp) }
@@ -2203,9 +2188,14 @@ struct HouseSpendEditor: View {
         // Ảnh: nén trước (gửi lên iCloud riêng, sau khi khoản đã lưu)
         let pic: Data?? = photoChanged ? .some(photo.flatMap(House.spendPhotoData)) : .none
         Task {
-            if var e = editing {
+            if let original = editing {
+                var e = original
                 e.amount = a; e.note = n; e.cat = c; e.payer = p; e.shares = s; e.fixed = f
-                guard await house.updateSpend(e) else { saving = false; failed = true; return }
+                guard await house.updateSpend(e, original: original) else {
+                    // Người khác vừa sửa / xoá khoản này: bảng đang giữ số cũ, đóng lại để mở bản mới (thanh báo nói rõ)
+                    if !house.isCurrent(original) { dismiss() } else { saving = false; failed = true }
+                    return
+                }
                 store.syncGroupShare(e.id, mine: mine)   // phần của mình đã ghi vào chi tiêu cá nhân đổi theo
                 if let pic, !(await house.setSpendPhoto(e.id, pic)) { store.showError(L("Đã lưu khoản nhưng chưa lưu được ảnh. Thử lại sau.")) }
                 dismiss(); return

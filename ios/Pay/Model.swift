@@ -248,10 +248,67 @@ final class Store: ObservableObject {
         return dir.appendingPathComponent("pay.json")
     }()
 
-    init() {
-        if let data = try? Data(contentsOf: fileURL), let b = try? JSONDecoder().decode(Backup.self, from: data) {
-            apply(b)
+    /// Bản sao hằng ngày của sổ đọc được, để dùng khi pay.json hỏng
+    private var spareURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent("pay-truoc.json") }
+    /// Có pay.json mà chưa đọc được (vd tác vụ Phím tắt chạy khi máy vừa khởi động lại, chưa mở khoá lần nào): chưa được ghi đè
+    /// lên nó. Đọc được rồi thì gộp với những gì đã ghi trong lúc chờ
+    private var unread = false
+    /// Lần lưu gần nhất không ghi được xuống máy (hết dung lượng, chưa đọc được sổ cũ). Dữ liệu vẫn còn trong bộ nhớ,
+    /// lần lưu sau ghi lại đủ
+    private(set) var writeFailed = false
+    static var writeError: String { L("Chưa lưu được vào máy. Kiểm tra dung lượng trống rồi thử lại.") }
+
+    enum Loaded { case none, locked, broken, ok(Backup) }
+
+    static func readLedger(_ url: URL) -> Loaded {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .none }
+        guard let data = try? Data(contentsOf: url) else { return .locked }
+        guard let b = try? JSONDecoder().decode(Backup.self, from: data) else { return .broken }
+        return .ok(b)
+    }
+
+    /// Đọc sổ trên máy, gộp vào những gì đang có trong bộ nhớ. File hỏng thì cất riêng (không xoá) rồi lấy bản sao gần nhất
+    private func loadLocal() {
+        switch Self.readLedger(fileURL) {
+        case .none:
+            // Lần trước file hỏng đã cất đi mà chưa kịp ghi lại: vẫn còn bản sao thì dùng
+            unread = false
+            if case .ok(let b) = Self.readLedger(spareURL) { apply(Backup.merge(snapshot, b)); saveRecovered() }
+        case .locked: unread = true
+        case .ok(let b):
+            unread = false
+            apply(all.isEmpty && rules.isEmpty && memo.isEmpty && cats.isEmpty && deleted.isEmpty ? b : Backup.merge(snapshot, b))
+            keepSpare()
+        case .broken:
+            let aside = fileURL.deletingLastPathComponent().appendingPathComponent("pay-hong-\(Int(now)).json")
+            guard (try? FileManager.default.moveItem(at: fileURL, to: aside)) != nil else { unread = true; return }
+            unread = false
+            if case .ok(let b) = Self.readLedger(spareURL) {
+                apply(Backup.merge(snapshot, b))
+                saveRecovered()
+                showError(L("Sổ trên máy bị hỏng, đã lấy lại bản sao gần nhất."))
+            } else {
+                showError(L("Sổ trên máy bị hỏng. Vào Cài đặt để khôi phục từ file sao lưu."))
+            }
         }
+    }
+
+    /// Ghi ngay sổ vừa lấy lại từ bản sao: chờ tới lần sửa kế tiếp mà app bị tắt trước đó thì lần sau mở ra sổ trống
+    private func saveRecovered() {
+        writeFailed = (try? JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)) == nil
+    }
+
+    /// Mỗi ngày giữ một bản sao của sổ vừa đọc được
+    private func keepSpare() {
+        let fm = FileManager.default
+        let at = (try? fm.attributesOfItem(atPath: spareURL.path))?[.modificationDate] as? Date
+        if let at, Calendar.current.isDateInToday(at) { return }
+        guard let data = try? Data(contentsOf: fileURL), (try? data.write(to: spareURL, options: .atomic)) != nil else { return }
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: spareURL.path)
+    }
+
+    init() {
+        loadLocal()
         #if DEBUG
         // "-filmSeed YES": sáu tháng chi tiêu mẫu, không đồng bộ iCloud (để quay phim giới thiệu)
         // "-seedYear YES": 12 tháng chi tiêu mẫu (giờ thật, lương mỗi tháng), để xem Thống kê đủ một năm trên máy ảo
@@ -305,11 +362,14 @@ final class Store: ObservableObject {
     /// Có bản mới trên iCloud (từ máy khác): gộp vào máy này, máy này có gì mới hơn thì đẩy ngược lên.
     private func absorb(_ remote: Backup?) {
         guard let remote else { cloud.push(snapshot); return }
+        // Kỳ định kỳ đã có khoản ghi tay thay thế (dấu 0) ở một trong hai máy. Gộp xong dấu này mất nếu máy kia đã tự ghi kỳ đó
+        // (khoản thắng dấu 0), nên lấy ra trước
+        let replaced = Set([deleted, remote.deleted ?? [:]].flatMap { $0.filter { $0.value == 0 }.map(\.key) })
         var merged = Backup.merge(snapshot, remote)
         if !merged.same(as: snapshot) {
             apply(merged)
-            let retracted = retractStale()
-            if runRecurring() || retracted { merged = snapshot }   // khoản định kỳ máy khác vừa thêm
+            let retracted = retractStale(), dropped = dropReplaced(replaced)
+            if runRecurring() || retracted || dropped { merged = snapshot }   // khoản định kỳ máy khác vừa thêm
             writeLocal()
         }
         if !merged.same(as: remote) { cloud.push(merged) }
@@ -330,6 +390,29 @@ final class Store: ObservableObject {
         return true
     }
 
+    /// Hai máy chưa đồng bộ: máy này thấy kỳ định kỳ đã có khoản ghi tay, máy kia tự ghi kỳ đó. Gộp về thì có cả hai, tháng đó tính
+    /// hai lần: bỏ khoản tự ghi (chưa ai sửa), giữ khoản ghi tay
+    private func dropReplaced(_ ids: Set<String>) -> Bool {
+        let gone = all.filter { e in
+            guard e.u == nil, ids.contains(e.id), let r = rules.values.first(where: { e.id.hasPrefix("r-\($0.id)-") }) else { return false }
+            return hasSame(r, inMonthOf: e.date, byHand: true)
+        }
+        guard !gone.isEmpty else { return false }
+        for e in gone { deleted[e.id] = max(now, e.stamp) }
+        let set = Set(gone.map(\.id))
+        all.removeAll { set.contains($0.id) }
+        return true
+    }
+
+    #if DEBUG
+    /// Cho SelfTest: nhận một bản từ "máy khác" như khi iCloud báo
+    func absorbForTest(_ b: Backup) { absorb(b) }
+    var snapshotForTest: Backup { snapshot }
+    var ledgerURLForTest: URL { fileURL }
+    func reloadForTest() { all = []; memo = [:]; deleted = [:]; rules = [:]; cats = [:]; loadLocal() }
+    func addRuleForTest(_ r: Rule) { rules[r.id] = r }
+    #endif
+
     var bankApp: BankApp { BankData.apps.first { $0.id == appId } ?? BankData.apps[0] }
     var sorted: [Expense] { all.sorted { $0.t > $1.t } }
     /// Khoản chi và khoản thu, mới nhất trước — không có các lần điều chỉnh số dư (chúng không phải tiêu tiền; xem ở bảng Số dư)
@@ -343,13 +426,19 @@ final class Store: ObservableObject {
     }
 
     private func writeLocal() {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        if unread { loadLocal() }
+        if !unread, let data = try? JSONEncoder().encode(snapshot), (try? data.write(to: fileURL, options: .atomic)) != nil {
+            writeFailed = false
+        } else {
+            writeFailed = true
+            showError(Self.writeError)
+        }
         refreshWidget()
     }
 
     /// Ghi số liệu cho widget rồi bảo widget vẽ lại.
     private func refreshWidget() {
+        guard !unread else { return }   // chưa đọc được sổ: giữ số cũ trên widget, không vẽ thành 0đ
         let now = Date()
         // Nhắc ghi buổi tối: hôm nay đã có khoản thì bỏ lời nhắc của hôm nay
         // Nhắc buổi tối: hôm nay người dùng đã tự ghi gì chưa — khoản thu cũng tính; khoản tự ghi hằng tháng ("r-…") thì không
@@ -361,18 +450,36 @@ final class Store: ObservableObject {
 
     /// toast: false khi màn hình tự có nút Hoàn tác (thẻ giọng nói). date: nil = bây giờ
     /// idPrefix: đánh dấu nguồn ghi trong mã khoản (vd "wallet-" cho khoản tự ghi từ giao dịch thẻ), không thêm trường mới
-    func add(amount: Int, note: String, cat: String, acct: String? = nil, credit: Bool = false, date: Date? = nil, toast: Bool = true, idPrefix: String = "") {
+    /// Trả về mã khoản vừa ghi
+    @discardableResult
+    func add(amount: Int, note: String, cat: String, acct: String? = nil, credit: Bool = false, date: Date? = nil, toast: Bool = true, idPrefix: String = "") -> String {
         let e = Expense(id: idPrefix + UUID().uuidString, t: (date ?? Date()).timeIntervalSince1970 * 1000, a: amount, n: note, c: cat, acct: acct,
                         cr: credit && !Category.isIncome(cat) ? true : nil)
         let before = catSpent(cat)
         all.append(e)
         persist()
         let undo: () -> Void = { [weak self] in self?.remove(id: e.id, toast: false) }
-        if let name = crossedLimit(cat, before: before) {
+        if writeFailed {
+            self.toast = Toast(message: Self.writeError, undo: toast ? undo : nil, error: true)
+        } else if let name = crossedLimit(cat, before: before) {
             // Vừa vượt hạn mức của danh mục: báo thay cho "Đã lưu" (vẫn Hoàn tác được nếu chỗ gọi không tự có nút Hoàn tác)
             self.toast = Toast(message: L("Vượt hạn mức %@", name), undo: toast ? undo : nil, error: true)
         } else if toast { show(L("Đã lưu %@", fmt(amount)), undo: undo) }
         DailyReminder.askOnce(store: self)
+        return e.id
+    }
+
+    /// Khoản ghi từ thông báo ngân hàng, nay Ví báo thêm: thêm dấu thẻ tín dụng; người dùng chưa sửa khoản đó thì thay nội dung
+    /// thông báo bằng tên cửa hàng và danh mục theo cửa hàng
+    func enrich(_ id: String, shop: String, cat: String, credit: Bool) {
+        guard var e = all.first(where: { $0.id == id }) else { return }   // đã xoá: thôi
+        let old = e
+        if e.u == nil {
+            if !shop.isEmpty { e.n = shop }
+            if cat != "khac" { e.c = cat }
+        }
+        if credit, !e.isIncome { e.cr = true }
+        if e != old { update(e) }
     }
 
     /// Ghi từ một câu "35k cafe": tự đoán danh mục theo ghi chú. Không đọc được số tiền thì nil.
@@ -382,8 +489,8 @@ final class Store: ObservableObject {
     func quickAdd(_ text: String, spoken: Bool = false, toast: Bool = true) -> Expense? {
         let w = QuickParse.when(text)
         guard let q = spoken ? (QuickParse.spoken(w.rest) ?? QuickParse.expense(w.rest)) : QuickParse.expense(w.rest) else { return nil }
-        add(amount: q.amount, note: q.note, cat: guessEntry(q.note), credit: w.credit, date: w.date, toast: toast)
-        return all.last
+        let id = add(amount: q.amount, note: q.note, cat: guessEntry(q.note), credit: w.credit, date: w.date, toast: toast)
+        return all.first { $0.id == id }
     }
 
     /// Tình hình ngân sách của tháng chứa `day`, nil nếu tháng đó chưa đặt.
@@ -414,10 +521,11 @@ final class Store: ObservableObject {
         guard let i = all.firstIndex(where: { $0.id == e.id }) else { return }
         let before = catSpent(e.c)
         var e = e
-        e.u = now
+        // Luôn mới hơn lần sửa trước, kể cả khi lần đó ghi lúc đồng hồ máy chạy nhanh: không thì gộp iCloud lấy lại bản cũ
+        e.u = max(now, all[i].stamp + 1)
         all[i] = e
         persist()
-        if let name = crossedLimit(e.c, before: before) { showError(L("Vượt hạn mức %@", name)) }
+        if !writeFailed, let name = crossedLimit(e.c, before: before) { showError(L("Vượt hạn mức %@", name)) }
     }
 
     // MARK: Hạn mức theo danh mục
@@ -460,12 +568,13 @@ final class Store: ObservableObject {
     func remove(id: String, toast: Bool = true) {
         guard let i = all.firstIndex(where: { $0.id == id }) else { return }
         var e = all.remove(at: i)
-        deleted[id] = now
+        let gone = max(now, e.stamp)
+        deleted[id] = gone
         persist()
         if toast {
             show(L("Đã xoá")) { [weak self] in
                 guard let self else { return }
-                e.u = self.now
+                e.u = max(self.now, gone + 1)
                 self.deleted[id] = nil
                 self.all.insert(e, at: min(i, self.all.count))
                 self.persist()
@@ -482,7 +591,7 @@ final class Store: ObservableObject {
 
     func eraseAll() {
         let t = now
-        for e in all { deleted[e.id] = t }
+        for e in all { deleted[e.id] = max(t, e.stamp) }
         all = []
         // Không để tháng sau tự hiện lại khoản định kỳ
         for (k, var r) in rules where r.on { r.on = false; r.u = t; rules[k] = r }
@@ -498,6 +607,9 @@ final class Store: ObservableObject {
     }
 
     func show(_ message: String, detail: String? = nil, undo: (() -> Void)? = nil) {
+        // Vừa lưu không được thì không báo "Đã lưu" đè lên thanh lỗi
+        // (vẫn giữ nút Hoàn tác của việc vừa làm)
+        if writeFailed { toast = Toast(message: Self.writeError, undo: undo, error: true); return }
         toast = Toast(message: message, undo: undo, detail: detail)
     }
 
@@ -675,7 +787,7 @@ final class Store: ObservableObject {
         show(L("Đã nhập %ld khoản", add.count)) { [weak self] in
             guard let self else { return }
             let t = self.now
-            for id in ids { self.deleted[id] = t }
+            for e in self.all where ids.contains(e.id) { self.deleted[e.id] = max(t, e.stamp) }
             self.all.removeAll { ids.contains($0.id) }
             self.persist()
         }
@@ -855,7 +967,7 @@ final class Store: ObservableObject {
                         autoWritten.insert(id)
                     }
                     changed = true
-                } else if ids.contains(id), deleted[id] == 0, hasSame(r, inMonthOf: m, except: id) {
+                } else if ids.contains(id), deleted[id] == 0, hasSame(r, inMonthOf: m, byHand: true) {
                     // Máy này đã thấy kỳ này có khoản ghi tay thay thế (dấu 0), nhưng máy khác lỡ tự ghi trước khi đồng bộ: gộp về
                     // thì có cả hai, tháng đó tính hai lần. Bỏ khoản tự ghi, giữ khoản ghi tay
                     all.removeAll { $0.id == id }
@@ -871,13 +983,17 @@ final class Store: ObservableObject {
 
     /// Mở lại app (vd sáng ngày mùng 5): ghi các khoản định kỳ vừa tới hạn.
     func catchUpRecurring() {
+        // Lần trước chưa đọc / chưa ghi được sổ: thử lại mỗi khi mở app, được thì đẩy lên iCloud luôn
+        if unread || writeFailed { persist() }
         if runRecurring() { persist() }
     }
 
-    private func hasSame(_ r: Rule, inMonthOf m: Date, except: String? = nil) -> Bool {
+    /// byHand: chỉ tính khoản ghi tay. Hai khoản định kỳ giống hệt nhau (đặt lặp ở hai máy) mà coi nhau là khoản thay thế thì
+    /// cả hai cùng bị bỏ, tháng đó mất hẳn khoản này
+    private func hasSame(_ r: Rule, inMonthOf m: Date, byHand: Bool = false) -> Bool {
         let k = Self.noteKey(r.n ?? ""), c = Category.get(r.c).k   // danh mục đã xoá tính là "Khác", như mọi chỗ gộp theo danh mục
         let cal = Calendar.current
-        return all.filter { $0.id != except && cal.isDate($0.date, equalTo: m, toGranularity: .month) }
+        return all.filter { !(byHand && $0.id.hasPrefix("r-")) && cal.isDate($0.date, equalTo: m, toGranularity: .month) }
             .contains { $0.a == r.a && Category.get($0.c).k == c && Self.noteKey($0.n ?? "") == k }
     }
 

@@ -122,8 +122,6 @@ struct CardPaymentIntent: AppIntent {
 
     /// Mã khoản tự ghi bắt đầu bằng chữ này để nhận ra khi chống ghi trùng
     static let idPrefix = "wallet-"
-    /// Tự động hoá chạy lại cho cùng giao dịch trong khoảng này (ms) thì bỏ qua
-    static let dupWindow: Double = 3 * 60 * 1000
     /// Danh mục khoản thu cho tiền hoàn (từ khoá "hoan tien", "refund" nằm ở đây)
     static let refundCat = "in-nhan"
 
@@ -147,14 +145,19 @@ struct CardPaymentIntent: AppIntent {
         // thành khoản thu, số dư tăng thay vì giảm)
         let cat = refund ? Self.refundCat : store.guessCategory(shop)
         let now = Date().timeIntervalSince1970 * 1000
-        let key = note.lowercased()
-        // Trùng: tự động hoá Ví chạy lại (cùng cửa hàng), hoặc thông báo / SMS ngân hàng của giao dịch này đã đến trước (cùng số tiền)
-        if store.all.contains(where: { $0.a == a && $0.isIncome == refund && abs(now - $0.t) < Self.dupWindow
-            && (($0.id.hasPrefix(Self.idPrefix) && ($0.n ?? "").lowercased() == key) || $0.id.hasPrefix(BankNoticeIntent.idPrefix)) }) {
+        // Trùng: tự động hoá Ví chạy lại (cùng cửa hàng) thì thôi. Thông báo / SMS ngân hàng của giao dịch này đã đến trước thì không
+        // ghi thêm, mà bổ sung tên cửa hàng, danh mục, dấu thẻ tín dụng cho khoản đó (chỉ Ví mới biết những thứ này)
+        var log = AutoLog.load(store.all, now: now)
+        if let old = log.pairWallet(note, amount: a, income: refund, now: now) {
+            log.save()
+            if !old.again { store.enrich(old.id, shop: note, cat: cat, credit: credit && !refund) }
             return .result(dialog: IntentDialog(stringLiteral: refund ? L("Đã ghi hoàn tiền %@ %@ rồi, không ghi lại.", fmt(a), name)
                                                                       : L("Đã ghi %@ %@ rồi, không ghi lại.", fmt(a), name)))
         }
-        store.add(amount: a, note: note, cat: cat, credit: credit && !refund, toast: false, idPrefix: Self.idPrefix)
+        let id = store.add(amount: a, note: note, cat: cat, credit: credit && !refund, toast: false, idPrefix: Self.idPrefix)
+        guard !store.writeFailed else { return .result(dialog: IntentDialog(stringLiteral: Store.writeError)) }
+        log.entries.append(.init(id: id, amount: a, income: refund, t: now, shop: note.lowercased()))
+        log.save()
         return .result(dialog: IntentDialog(stringLiteral: refund ? L("Đã ghi hoàn tiền %@ từ %@.", fmt(a), name)
                                                                   : L("Đã ghi %@ %@.", fmt(a), name)))
     }
@@ -208,6 +211,7 @@ struct LogExpenseIntent: AppIntent {
         guard let e = store.quickAdd(text, spoken: true) else {
             throw $text.needsValueError(IntentDialog(stringLiteral: L("Chưa nghe rõ số tiền. Nói lại, ví dụ: 35k cafe")))
         }
+        guard !store.writeFailed else { return .result(dialog: IntentDialog(stringLiteral: Store.writeError)) }
         var reply = L("Đã ghi %@ %@.", fmt(e.a), Category.get(e.c).name)
         if let b = store.budgetStatus() { reply += " " + L("%@ trong tháng.", b.label) }
         else { reply += " " + L("Hôm nay đã chi %@.", fmt(store.total(on: Date()))) }

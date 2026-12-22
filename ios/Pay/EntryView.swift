@@ -5,6 +5,8 @@ struct EntryView: View {
     let mode: EntryMode
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
+    /// Đã bấm Lưu (xem once)
+    @State private var saved = false
     /// Dựng phim: số đã gõ, ghi chú, danh mục lấy từ khung hình (xem FilmFrame.Entry), không từ trạng thái
     @Environment(\.film) private var film
 
@@ -535,9 +537,10 @@ struct EntryView: View {
                 HStack(spacing: 12) {
                     BigButton(title: L("Huỷ"), icon: "", primary: false, tint: BigButton.cancelTint) { dismiss() }
                     BigButton(title: L("Lưu"), icon: "", primary: true) {
-                        guard amount > 0 else { return }
-                        learn(); store.add(amount: amount, note: trimmed, cat: finalCat, credit: credit && !income)
-                        if let photo, let id = store.all.last?.id { ReceiptPhotos.save(photo, id: id) }
+                        guard amount > 0, once() else { return }
+                        learn()
+                        let id = store.add(amount: amount, note: trimmed, cat: finalCat, credit: credit && !income)
+                        if let photo { ReceiptPhotos.save(photo, id: id) }
                         dismiss()
                     }
                     .opacity(amount == 0 ? 0.55 : 1)
@@ -549,7 +552,7 @@ struct EntryView: View {
                 VStack(spacing: 10) {
                 // Hai nút cùng một hàng, cùng cao: Lưu (chỉ ghi) bên trái, Lưu & mở app ngân hàng bên phải (rộng hơn)
                 HStack(spacing: 12) {
-                    Button { saveScan(q); dismiss() } label: {
+                    Button { guard once() else { return }; saveScan(q); dismiss() } label: {
                         Text(L("Lưu")).font(.system(size: 21, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 56 + BigButton.inset * 2)
                             .foregroundStyle(.primary)
@@ -560,6 +563,7 @@ struct EntryView: View {
                     .opacity(amount == 0 ? 0.55 : 1)
                     .frame(width: 104)
                     primary(L("Lưu & mở Bank")) {
+                        guard once() else { return }
                         saveScan(q); dismiss()
                         let a = amount
                         Task { try? await Task.sleep(for: .milliseconds(350)); await BankLauncher.open(app, qr: q, amount: a) }
@@ -639,6 +643,13 @@ struct EntryView: View {
         if chosen { store.learnCategory(trimmed, finalCat) }
     }
 
+    /// Chỉ đúng một lần cho mỗi lần mở bảng: bảng đang trượt xuống mà bấm Lưu lần nữa thì không ghi thêm khoản
+    private func once() -> Bool {
+        guard !saved else { return false }
+        saved = true
+        return true
+    }
+
     private func saveScan(_ q: VietQR) {
         learn()
         let key = q.memoKey
@@ -648,8 +659,8 @@ struct EntryView: View {
         // này, nhớ thì lần sau quét cùng tài khoản lại hiện sẵn nội dung cũ
         let typed = !trimmed.isEmpty && trimmed != q.purpose.trimmingCharacters(in: .whitespaces)
         if let key { store.remember(key, Memo(c: finalCat, n: typed ? trimmed : old?.n)) }
-        store.add(amount: amount, note: name, cat: finalCat, acct: key)
-        if let photo, let id = store.all.last?.id { ReceiptPhotos.save(photo, id: id) }
+        let id = store.add(amount: amount, note: name, cat: finalCat, acct: key)
+        if let photo { ReceiptPhotos.save(photo, id: id) }
     }
 
     private func setup() {
@@ -776,7 +787,7 @@ enum Calc {
         }
         var total = terms[0]
         for (i, op) in signs.enumerated() { total += op == "+" ? terms[i + 1] : -terms[i + 1] }
-        guard total.isFinite, total < 1e15 else { return nil }
+        guard total.isFinite, abs(total) < 1e15 else { return nil }
         return max(0, Int(total.rounded()))
     }
 

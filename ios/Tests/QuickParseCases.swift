@@ -35,6 +35,25 @@ let cases: [(String, Int?, String)] = [
   ("mua tỏi 20k", 20000, "mua tỏi"), ("điện thoại cũ 3 triệu", 3000000, "điện thoại cũ"), ("thêm 1 ly nữa 30k", 30000, "thêm 1 ly nữa"),
   ("canh chua 50k", 50000, "canh chua"), ("chúc mừng sinh nhật 200k", 200000, "chúc mừng sinh nhật"), ("đóng tiền nhà 3 triệu", 3000000, "đóng tiền nhà"),
   ("tiền điện tháng tư", nil, ""), ("năm nay", nil, ""), ("ba mẹ", nil, ""),
+  // review 22/12: số lượng sau số tiền, chữ "triệu / tỷ" là tên, "1.500k", nói tắt hai chữ số
+  ("1 triệu 5 người", 1000000, "5 người"), ("2 triệu 3 tháng", 2000000, "3 tháng"), ("35 nghìn 2 ly", 35000, "2 ly"),
+  ("một triệu hai mươi người", 1000000, "hai mươi người"), ("35.000 2 ly trà", 35000, "2 ly trà"), ("ăn cưới 1 triệu 2", 1200000, "ăn cưới"),
+  ("1 trieu 5 nguoi", 1000000, "5 nguoi"), ("cơm 5 người 1 triệu", 1000000, "cơm 5 người"),
+  ("an trua cong ty 50k", 50000, "an trua cong ty"), ("anh Triệu 500k", 500000, "anh Triệu"), ("anh Triệu 500 nghìn", 500000, "anh Triệu"),
+  ("phí tỷ giá 50k", 50000, "phí tỷ giá"), ("anh Triệu", nil, ""), ("1 triệu 500k", 1500000, ""), ("1 triệu 500", 1500000, ""),
+  ("một triệu hai lăm", 1250000, ""), ("hai triệu ba lăm tiền nhà", 2350000, "tiền nhà"), ("một triệu hai trăm năm mươi nghìn", 1250000, ""),
+  ("một triệu hai mươi lăm nghìn", 1025000, ""), ("1.500k laptop", 1500000, "laptop"), ("1.5k gửi xe", 1500, "gửi xe"),
+  ("một tỷ hai trăm triệu", 1200000000, ""), ("2 tỷ 500 triệu", 2500000000, ""),
+  // thử chéo 22/12: "X triệu N" + tiếng Việt thường gặp vẫn là tiền; tên người, số điện thoại, "củ tỏi"
+  ("lương 8 triệu 5 tháng 11", 8500000, "lương tháng 11"), ("tiền nhà 1 triệu 5 tháng này", 1500000, "tiền nhà tháng này"),
+  ("tiền phòng bốn triệu hai tháng mười hai", 4200000, "tiền phòng tháng mười hai"), ("tiền nhà 3 triệu 500 tháng 12", 3500000, "tiền nhà tháng 12"),
+  ("tiền nhà ba triệu năm trăm tháng này", 3500000, "tiền nhà tháng này"), ("1 triệu 5 vé máy bay", 1500000, "vé máy bay"),
+  ("1 triệu 5 phòng trọ", 1500000, "phòng trọ"), ("1 triệu 3 khách sạn", 1300000, "khách sạn"), ("sửa 2 triệu 3 xe máy", 2300000, "sửa xe máy"),
+  ("1 triệu 5 tiếng Anh cho con", 1500000, "tiếng Anh cho con"), ("triệu hai bộ đồ", 1200000, "bộ đồ"), ("một triệu hai cái áo", 1200000, "cái áo"),
+  ("35 nghìn 2 cái bánh", 35000, "2 cái bánh"), ("triệu 500 tiền nhà", 1500000, "tiền nhà"), ("tỷ 200 triệu", 1200000000, ""),
+  ("mừng cưới anh Triệu năm trăm nghìn", 500000, "mừng cưới anh Triệu"), ("chuyển 2 triệu cho 0987654321", 2000000, "chuyển cho 0987654321"),
+  ("nạp điện thoại 100k 0987654321", 100000, "nạp điện thoại 0987654321"), ("60k 3 củ tỏi", 60000, "3 củ tỏi"), ("60 nghìn 3 củ tỏi", 60000, "3 củ tỏi"),
+  ("mua Iphone 15 mười lăm triệu", 15000000, "mua Iphone 15"), ("cong ty 2 trieu", 2000000, "cong ty"),
   // gõ không dấu
   ("ba muoi lam nghin cafe", 35000, "cafe"), ("ve may bay 2 trieu", 2000000, "ve may bay"), ("toi an pho 50k", 50000, "toi an pho"),
   // "rưỡi" sau số trơn; số lẻ nhân 1.000 rồi mới làm tròn
@@ -89,6 +108,10 @@ let dated: [(String, Int?, String, String, Bool)] = [
   ("50k quẹt thẻ cafe", 50000, "cafe", "", true), ("mua giày 1 triệu trả bằng thẻ tín dụng", 1000000, "mua giày", "", true),
   ("hôm qua quẹt thẻ ăn tối 400k", 400000, "ăn tối", "2026-10-15 10:30", true), ("siêu thị 800k thẻ tín dụng", 800000, "siêu thị", "", true),
   ("nạp thẻ 50k", 50000, "nạp thẻ", "", false),
+  ("ngày 5 tháng 10 tiền nhà 3 triệu", 3000000, "tiền nhà", "2026-10-05 10:30", false), ("ngày 5 tháng 9 cafe 50k", 50000, "cafe", "2026-09-05 10:30", false),
+  ("ngày 20 tháng 12 quà 200k", 200000, "quà", "2025-12-20 10:30", false), ("ngày 5 tháng trước điện 500k", 500000, "điện", "2026-09-05 10:30", false),
+  ("ngày 5 tháng này điện 500k", 500000, "điện", "2026-10-05 10:30", false), ("ngày 5 tháng tư điện 500k", 500000, "điện", "2026-04-05 10:30", false),
+  ("ngày 16 tháng 10 cafe 50k", 50000, "cafe", "", false), ("ngày 31 tháng 2 cafe 50k", 50000, "cafe", "2026-02-28 10:30", false),
   // gõ không dấu
   ("hom qua cafe 30k", 30000, "cafe", "2026-10-15 10:30", false), ("toi qua 50k", 50000, "toi qua", "", false),
   ("thu hai trieu", 2000000, "thu", "", false), ("thu 2 cafe 50k", 50000, "cafe", "2026-10-12 10:30", false),

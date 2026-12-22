@@ -220,5 +220,10 @@ extension English {
         "Ngân hàng của STK %@": "Bank for account %@",
         "Chưa nhập": "Not set",
         "Chưa nhập số dư, chạm để nhập": "Balance not set, tap to enter",
+        "Chưa lưu được vào máy. Kiểm tra dung lượng trống rồi thử lại.": "Couldn't save to this iPhone. Check free storage and try again.",
+        "Sổ trên máy bị hỏng, đã lấy lại bản sao gần nhất.": "The data file was damaged. Restored the latest local copy.",
+        "Sổ trên máy bị hỏng. Vào Cài đặt để khôi phục từ file sao lưu.": "The data file is damaged. Restore from a backup file in Settings.",
+        "iPhone đã tắt mật mã nên khoá Payso cũng tắt. Đặt lại mật mã rồi bật lại trong Cài đặt.": "This iPhone no longer has a passcode, so Payso's lock is off. Set a passcode, then turn it back on in Settings.",
+        "Vừa có người khác sửa mục này. Đã tải bản mới, bạn sửa lại nhé.": "Someone else just edited this. The new version is loaded; please redo your edit.",
     ]
 }
